@@ -1,0 +1,1245 @@
+---
+title: "NFL Player-News Gen AI report"
+author: "Matthew Park"
+format: html
+---
+
+# Steps taken to utilize AI
+
+## Uploading file for analysis
+
+I am attaching a CSV of Bluesky posts about NFL player news. Each row is one post. Report the number of rows you loaded, the column names, and the earliest and latest post. Do not analyze anything yet.
+
+### Output
+
+CSV Load Confirmation
+File: nfl_player_news_posts_bluesky(1).csv
+Status: Successfully loaded.
+Rows loaded (posts)3,811
+
+
+Columns13
+
+
+
+Column names
+In their original order:
+1. source_handle
+2. author_handle
+3. author_did
+4. post_uri
+5. text
+6. created_at
+7. indexed_at
+8. like_count
+9. repost_count
+10. reply_count
+11. is_repost
+12. is_reply
+13. collected_at
+Earliest and latest posts
+Earliest post
+November 20, 2024 — 17:42:37 UTC
+@rapsheet.bsky.socialOfficially official.
+
+My first @bsky.app post.
+
+
+Latest post
+October 22, 2026 — 00:25:08 UTC
+@rapsheet.bsky.socialJJ McCarthy is the new Giants starter.
+
+
+Both dates were determined using the created_at column. All timestamps in that column were successfully parsed.
+
+No analysis, filtering, cleaning, deduplication, or modification of the dataset has been performed
+
+
+## Category definitions
+
+Here are the category definitions and labeled examples for the analysis I will ask for next. Do not analyze the file yet. Reply only with "Understood" and one sentence restating the three categories in your own words.
+
+Definitions of categories
+
+Category definitions. A post can belong to several categories or none.
+
+- Availability: language about whether a player is able or unable to play, such as injuries, illness, suspensions, absences, returns, or official status for a game.
+
+- Workload: language about how much a player is used or how much they participate, such as playing time, touches, carries, targets, snaps, or limited or increased participation.
+
+- Role change: language about a change in a player's role or standing, such as becoming or losing a starting job, being replaced, benched, moved to a different position, or taking on new responsibilities.
+
+
+### Output
+
+Understood. Availability concerns whether a player can play, Workload concerns how much a player participates or is utilized, and Role change concerns shifts in a player's position, responsibilities, or standing on the team
+
+## Labeled examples for analysis
+
+Here are the labeled examples for the analysis I will ask for next. Do not analyze the file yet. Reply only with "Understood" and, in one sentence each, restate how you will decide (1) Availability, (2) Workload, (3) Role change, and (4) Uncertain.
+
+
+
+LABELED EXAMPLES (from the dataset). Labels describe the language in the post, not whether the event happened. A post can have several labels or none. Use these to understand how the categories apply. These posts also appear in the dataset. Treat them like any other post in the analysis.\
+Uncertain=1 means the label rests on speculation, a single weak phrase, or a near miss. It does not mean the post says a status is uncertain.
+
+1. "Falcons WR Drake London (hip) is out for today's game."\
+   Availability=1 | Workload=0 | Role_change=0 | Uncertain=0\
+   Phrase: "is out for today's game"
+2. "Jets coach Aaron Glenn tells reporters that RB Breece Hall will be out 2-3 weeks, but will be ready for Week 1."\
+   Availability=1 | Workload=0 | Role_change=0 | Uncertain=0\
+   Phrase: "will be out 2-3 weeks"
+3. "Sean McVay calls Puka Nacua "day-to-day" and says his status is uncertain for their game against the Jaguars."\
+   Availability=1 | Workload=0 | Role_change=0 | Uncertain=0\
+   Phrase: "day-to-day" / "status is uncertain"
+4. "Browns RB Quinshon Judkins, making his NFL debut, will have his snaps closely monitored. But expect him to have the snaps of a backup RB as he ramps up, while the team hopes he eventually becomes the starter."\
+   Availability=0 | Workload=1 | Role_change=1 | Uncertain=1\
+   Phrase: "snaps closely monitored" / "snaps of a backup RB" ; "hopes he eventually becomes the starter"\
+   Note: Uncertain comes from the Role_change label, which is speculative ("hopes ... eventually"). Speculation counts, so the label stays 1.
+5. "Eagles coach Nick Sirianni on potentially giving Saquon Barkley more goal-line touches..."\
+   Availability=0 | Workload=1 | Role_change=0 | Uncertain=1\
+   Phrase: "more goal-line touches"\
+   Note: speculative ("potentially"). Same rule as example 4: the label stays 1 and Uncertain=1.
+6. "No, Ravens RB Derrick Henry, age 31, with 325 regular season carries, is not slowing down."\
+   Availability=0 | Workload=0 | Role_change=0 | Uncertain=1\
+   Phrase: "325 regular season carries"\
+   Note: a bare statistic. It is a past total, not participation language, so Workload=0. Uncertain=1 because it is a near miss.
+7. "Our full story on the Dolphins QB move, as Quinn Ewers becomes the starter and Tua Tagovailoa goes to the bench"\
+   Availability=0 | Workload=0 | Role_change=1 | Uncertain=0\
+   Phrase: "becomes the starter" / "goes to the bench"
+8. "The Falcons are starting Michael Penix Jr for Week 3, as QB1 makes his first start. Penix has deemed his reconstructed ACL ready after splitting reps last week with the 1."\
+   Availability=1 | Workload=1 | Role_change=1 | Uncertain=0\
+   Phrase: "ACL ready" ; "splitting reps" ; "are starting Michael Penix Jr"
+9. "Actives/inactives: -- Falcons QB Michael Penix Jr is out, as is Drake London. -- Zach Wilson is once again the Dolphins backup."\
+   Availability=1 | Workload=0 | Role_change=1 | Uncertain=1\
+   Phrase: "is out" ; "once again the Dolphins backup"\
+   Note: Uncertain comes from Role_change, which rests on one weak phrase ("backup") in a list item.
+10. "The 49ers placed LT Trent Williams on injured reserve and signed OL Matt Hennessy to a two-year deal."\
+    Availability=1 | Workload=0 | Role_change=0 | Uncertain=0\
+    Phrase: "placed ... on injured reserve"
+11. "Long-time Bucs DT Vita Vea has requested a trade, sources say... Now, he wants out."\
+    Availability=0 | Workload=0 | Role_change=0 | Uncertain=0\
+    Phrase: none
+12. "The Tush Push will likely be changed forever this week in Minnesota."\
+    Availability=0 | Workload=0 | Role_change=0 | Uncertain=0\
+    Phrase: none
+13. "Jaxson Dart unofficially promoted to backup QB for the New York Giants"\
+    Availability=0 | Workload=0 | Role_change=1 | Uncertain=0\
+    Phrase: "promoted to backup QB"\
+    Note: sub-type is a change in standing (depth chart).
+14. "The Vikings are placing starting RB Aaron Jones on Injured Reserve, knocking him out four games... He has a hamstring injury. Jordan Mason now becomes RB1."\
+    Availability=1 | Workload=0 | Role_change=1 | Uncertain=0\
+    Phrase: "placing ... on Injured Reserve" ; "now becomes RB1"\
+    Note: sub-type is taking over a job because of someone else's absence.
+
+### Output
+
+Understood.
+1. Availability: I will label posts that discuss a player's ability or eligibility to play, including injuries, absences, returns, and uncertain game statuses.
+2. Workload: I will label posts describing actual, expected, or speculative player usage or participation, excluding bare historical statistics.
+3. Role change: I will label posts describing actual or potential changes in a player's responsibilities, starting status, position, or depth-chart standing.
+4. Uncertain: I will flag posts where a category label relies on speculation or weak evidence, or where language constitutes a near miss, rather than simply because the player's status is uncertain.
+
+
+## Prompt for analysis
+
+Using the file, the category definitions, and the labeled examples above, complete the following analysis on posts that are during the NFL regular season. Answer three parts in order. Label each part and finish each before starting the next. End with a brief method statement.
+
+Part 1, wording and mentions:
+
+1. Report the 25 most mentioned players and the 15 most mentioned teams, with post counts. Use only names explicitly written in the posts.
+
+2. Report the 30 most common words and 20 most common two, three, four, and five-word phrases, after removing common function words and URLs, with counts. Include stopwords for the phrases
+
+3. Create figures for the common terms and the most mentioned players and teams.
+
+Part 2, category-related language:
+
+1. Classify each post for each category. Report the number and percent of posts in each category and in none.
+
+2. Report how posts are distributed across a combination of the categories
+
+3. Report how many posts are uncertain and why.
+
+4. Create a figure showing the share of posts in each category.
+
+Part 3, position and week:
+
+1. Identify the QB, RB, WR, and TE players named in the posts. A post naming players at several positions counts once for each position.
+
+2. For each position, report the number of posts and the percent in each category.
+
+3. Group posts into NFL regular-season weeks using Tuesday through Monday windows in Eastern Time. Report the percent in each category by season and week.
+
+4. Describe the main differences between positions and across weeks, and say which are large enough to rely on and which are not.
+
+5. Create figures for the position comparison and the weekly pattern.
+
+Method statement: state how you identified players and teams, how you handled function words and URLs, whether you classified posts by reading them, by keyword rules, or both (listing any keywords), how you determined positions, and how you identified regular-season posts and assigned weeks.
+
+Give the results in tables with counts, and provide the figures as image files.
+
+### Output
+# **NFL player news on Bluesky: Regular-season analysis**
+
+The original CSV contains 3,811 posts, of which **1,686 posts (44.24%)** fall within the NFL regular-season weekly windows.
+
+All three parts of this analysis use the same regular-season subset.
+
+| Season    | Posts included | Weeks represented |
+| --------- | -------------- | ----------------- |
+| 2024      | 410            | 12–18             |
+| 2025      | 1,017          | 1–18              |
+| 2026      | 259            | 1–7               |
+| **Total** | **1,686**      | **32 weeks**      |
+
+Regular-season weeks were established using the official NFL schedules and Tuesday-through-Monday windows in Eastern Time.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://media.nfl.com\&sz=32)
+
+NFL Communications+2
+
+
+
+The 2024 and 2026 seasons have incomplete coverage in the dataset. The 2025 season provides the most comprehensive coverage.
+
+**Methodological qualification:** Category classification uses keyword and phrase rules informed by your definitions and labeled examples. Player identification uses explicit name matching and a player-position dictionary. These results should therefore be treated as reproducible automated estimates, rather than fully manually validated classifications.
+
+# **Part 1. Wording and mentions**
+
+## **1.1. The 25 most mentioned players**
+
+Counts represent the number of distinct posts mentioning each identified player, rather than the total number of times the player's name appears. Repeated mentions within a post count once.
+
+### **25 most mentioned players**
+
+Number of posts mentioning each player
+
+1
+
+Brock Purdy
+
+31
+
+2
+
+Lamar Jackson
+
+28
+
+3
+
+Jayden Daniels
+
+21
+
+4
+
+Mike Evans
+
+20
+
+5
+
+Aaron Rodgers
+
+20
+
+6
+
+Daniel Jones
+
+18
+
+7
+
+Jaxson Dart
+
+17
+
+8
+
+Joe Burrow
+
+17
+
+9
+
+Jalen Hurts
+
+16
+
+10
+
+Michael Penix Jr.
+
+16
+
+11
+
+Patrick Mahomes
+
+15
+
+12
+
+Justin Fields
+
+14
+
+13
+
+Joe Flacco
+
+14
+
+14
+
+Baker Mayfield
+
+13
+
+15
+
+Tua Tagovailoa
+
+13
+
+16
+
+Drake London
+
+13
+
+17
+
+Kyler Murray
+
+13
+
+18
+
+Caleb Williams
+
+12
+
+19
+
+Sauce Gardner
+
+12
+
+20
+
+Marvin Harrison Jr.
+
+11
+
+21
+
+Bucky Irving
+
+11
+
+22
+
+Malik Nabers
+
+11
+
+23
+
+Trevor Lawrence
+
+11
+
+24
+
+Maxx Crosby
+
+11
+
+25
+
+J.J. McCarthy
+
+10
+
+| Rank | Player              | Posts |
+| ---- | ------------------- | ----- |
+| 1    | Brock Purdy         | 31    |
+| 2    | Lamar Jackson       | 28    |
+| 3    | Jayden Daniels      | 21    |
+| 4    | Mike Evans          | 20    |
+| 5    | Aaron Rodgers       | 20    |
+| 6    | Daniel Jones        | 18    |
+| 7    | Jaxson Dart         | 17    |
+| 8    | Joe Burrow          | 17    |
+| 9    | Jalen Hurts         | 16    |
+| 10   | Michael Penix Jr.   | 16    |
+| 11   | Patrick Mahomes     | 15    |
+| 12   | Justin Fields       | 14    |
+| 13   | Joe Flacco          | 14    |
+| 14   | Baker Mayfield      | 13    |
+| 15   | Tua Tagovailoa      | 13    |
+| 16   | Drake London        | 13    |
+| 17   | Kyler Murray        | 13    |
+| 18   | Caleb Williams      | 12    |
+| 19   | Sauce Gardner       | 12    |
+| 20   | Marvin Harrison Jr. | 11    |
+| 21   | Bucky Irving        | 11    |
+| 22   | Malik Nabers        | 11    |
+| 23   | Trevor Lawrence     | 11    |
+| 24   | Maxx Crosby         | 11    |
+| 25   | J.J. McCarthy       | 10    |
+
+Quarterbacks dominate the most-mentioned player list. Brock Purdy and Lamar Jackson are the two most frequently identified players.
+
+## **1.2. The 15 most mentioned teams**
+
+Explicit franchise names and recognizable team nicknames, such as Bucs and Jags, were consolidated. Teams were not inferred from player affiliations.
+
+### **15 most mentioned teams**
+
+Number of posts mentioning each team
+
+49ers
+
+106
+
+Giants
+
+78
+
+Eagles
+
+67
+
+Commanders
+
+66
+
+Patriots
+
+65
+
+Jets
+
+65
+
+Ravens
+
+63
+
+Cowboys
+
+62
+
+Steelers
+
+59
+
+Dolphins
+
+59
+
+Buccaneers
+
+58
+
+Packers
+
+58
+
+Colts
+
+57
+
+Raiders
+
+56
+
+Bengals
+
+53
+
+| Rank | Team                  | Posts |
+| ---- | --------------------- | ----- |
+| 1    | San Francisco 49ers   | 106   |
+| 2    | New York Giants       | 78    |
+| 3    | Philadelphia Eagles   | 67    |
+| 4    | Washington Commanders | 66    |
+| 5    | New England Patriots  | 65    |
+| 6    | New York Jets         | 65    |
+| 7    | Baltimore Ravens      | 63    |
+| 8    | Dallas Cowboys        | 62    |
+| 9    | Pittsburgh Steelers   | 59    |
+| 10   | Miami Dolphins        | 59    |
+| 11   | Tampa Bay Buccaneers  | 58    |
+| 12   | Green Bay Packers     | 58    |
+| 13   | Indianapolis Colts    | 57    |
+| 14   | Las Vegas Raiders     | 56    |
+| 15   | Cincinnati Bengals    | 53    |
+
+The 49ers lead with 106 posts, followed by the Giants with 78.
+
+## **1.3. The 30 most common words**
+
+For word and phrase frequency, counts represent total occurrences rather than distinct posts. URLs and common stopwords were removed for individual word counts.
+
+### **Most common words**
+
+Total occurrences
+
+qb
+
+324
+
+injury
+
+306
+
+wr
+
+294
+
+coach
+
+206
+
+play
+
+180
+
+week
+
+179
+
+game
+
+168
+
+practice
+
+164
+
+season
+
+164
+
+rb
+
+156
+
+sources
+
+149
+
+questionable
+
+144
+
+he's
+
+124
+
+said
+
+120
+
+expected
+
+118
+
+today
+
+118
+
+sunday
+
+117
+
+knee
+
+117
+
+49ers
+
+109
+
+say
+
+108
+
+source
+
+105
+
+return
+
+103
+
+cb
+
+98
+
+mike
+
+95
+
+good
+
+91
+
+ankle
+
+91
+
+giants
+
+80
+
+te
+
+78
+
+suffered
+
+78
+
+injured
+
+75
+
+Selected injury and availability-related words
+
+| Word         | Count | Word     | Count |
+| ------------ | ----- | -------- | ----- |
+| qb           | 324   | today    | 118   |
+| injury       | 306   | sunday   | 117   |
+| wr           | 294   | knee     | 117   |
+| coach        | 206   | 49ers    | 109   |
+| play         | 180   | say      | 108   |
+| week         | 179   | source   | 105   |
+| game         | 168   | return   | 103   |
+| practice     | 164   | cb       | 98    |
+| season       | 164   | mike     | 95    |
+| rb           | 156   | good     | 91    |
+| sources      | 149   | ankle    | 91    |
+| questionable | 144   | giants   | 80    |
+| he's         | 124   | te       | 78    |
+| said         | 120   | suffered | 78    |
+| expected     | 118   | injured  | 75    |
+
+## **1.4. The 20 most common phrases by length**
+
+Stopwords were retained for phrase counting to preserve meaningful expressions such as *is expected to play* and *has been ruled out*.
+
+### **Two-word phrases (bigrams)**
+
+| Rank | Phrase          | Count |
+| ---- | --------------- | ----- |
+| 1    | for the         | 185   |
+| 2    | with a          | 161   |
+| 3    | to the          | 119   |
+| 4    | to play         | 109   |
+| 5    | expected to     | 106   |
+| 6    | against the     | 105   |
+| 7    | in the          | 98    |
+| 8    | sources say     | 97    |
+| 9    | on the          | 90    |
+| 10   | of the          | 90    |
+| 11   | has been        | 79    |
+| 12   | source said     | 79    |
+| 13   | this week       | 76    |
+| 14   | ruled out       | 72    |
+| 15   | is out          | 71    |
+| 16   | injured reserve | 69    |
+| 17   | me and          | 68    |
+| 18   | from the        | 65    |
+| 19   | is expected     | 64    |
+| 20   | with the        | 64    |
+
+### **Three-word phrases (trigrams)**
+
+| Rank | Phrase                 | Count |
+| ---- | ---------------------- | ----- |
+| 1    | is expected to         | 61    |
+| 2    | per me and             | 54    |
+| 3    | listed as questionable | 50    |
+| 4    | on injured reserve     | 48    |
+| 5    | expected to play       | 44    |
+| 6    | the practice squad     | 39    |
+| 7    | and mike garafolo      | 33    |
+| 8    | me and mike            | 32    |
+| 9    | a knee injury          | 31    |
+| 10   | from the practice      | 30    |
+| 11   | dealing with a         | 30    |
+| 12   | out for the            | 28    |
+| 13   | a full participant     | 28    |
+| 14   | good to go             | 26    |
+| 15   | for the season         | 24    |
+| 16   | been ruled out         | 23    |
+| 17   | is out for             | 22    |
+| 18   | the injury report      | 22    |
+| 19   | questionable to return | 22    |
+| 20   | was a full             | 22    |
+
+### **Four-word phrases**
+
+| Rank | Phrase                    | Count |
+| ---- | ------------------------- | ----- |
+| 1    | me and mike garafolo      | 32    |
+| 2    | from the practice squad   | 30    |
+| 3    | per me and mike           | 26    |
+| 4    | is expected to play       | 25    |
+| 5    | was a full participant    | 22    |
+| 6    | is listed as questionable | 21    |
+| 7    | is questionable to return | 20    |
+| 8    | has been ruled out        | 17    |
+| 9    | out for the season        | 17    |
+| 10   | per me and tompelissero   | 17    |
+| 11   | is believed to have       | 16    |
+| 12   | to have suffered a        | 16    |
+| 13   | to the 53-man roster      | 15    |
+| 14   | is out for the            | 15    |
+| 15   | with a knee injury        | 15    |
+| 16   | expected to play today    | 15    |
+| 17   | to the active roster      | 15    |
+| 18   | believed to have suffered | 13    |
+| 19   | to terms on a             | 13    |
+| 20   | to the injury report      | 12    |
+
+### **Five-word phrases**
+
+| Rank | Phrase                        | Count |
+| ---- | ----------------------------- | ----- |
+| 1    | per me and mike garafolo      | 26    |
+| 2    | is believed to have suffered  | 12    |
+| 3    | believed to have suffered a   | 12    |
+| 4    | agreed to terms on a          | 11    |
+| 5    | is out for the season         | 10    |
+| 6    | is listed as questionable and | 8     |
+| 7    | has been ruled out with       | 8     |
+| 8    | has been downgraded to out    | 8     |
+| 9    | is expected to play today     | 8     |
+| 10   | is not expected to play       | 8     |
+| 11   | should be good to go          | 7     |
+| 12   | been ruled out with a         | 7     |
+| 13   | have agreed to terms on       | 7     |
+| 14   | for the rest of the           | 7     |
+| 15   | report and good to go         | 7     |
+| 16   | one of the nfl's best         | 6     |
+| 17   | expected to play today source | 6     |
+| 18   | to play today source said     | 6     |
+| 19   | is off the injury report      | 6     |
+| 20   | falcons qb michael penix jr   | 6     |
+
+The frequency tables reveal recurring language concerning injuries, game status, expected participation, and injury reports. They also reflect the reporting conventions of NFL journalists, particularly attribution to sources and other reporters.
+
+## **1.5. Part 1 figures and data files**
+
+All figures are available as separate PNG image files.
+
+**Figure 1. Most mentioned players**
+
+Horizontal bar chart, 25 players
+
+PNG⁠
+
+**Figure 2. Most mentioned teams**
+
+Horizontal bar chart, 15 teams
+
+PNG⁠
+
+**Figure 3. Most common words**
+
+Horizontal bar chart, 30 words
+
+PNG⁠
+
+**Figure 4. Two-word phrases**
+
+PNG⁠
+
+**Figure 5. Three-word phrases**
+
+PNG⁠
+
+**Figure 6. Four-word phrases**
+
+PNG⁠
+
+**Figure 7. Five-word phrases**
+
+PNG⁠
+
+**Underlying frequency tables:** Players⁠ · Teams⁠ · Words⁠ · Bigrams⁠ · Trigrams⁠ · Four-word phrases⁠ · Five-word phrases⁠.
+
+# **Part 2. Category-related language**
+
+## **2.1. Category classification**
+
+Each of the 1,686 regular-season posts was assigned four binary indicators:
+
+- **Availability:** Language about a player's ability or eligibility to play.
+- **Workload:** Language about a player's usage or participation.
+- **Role change:** Language about a change in a player's responsibilities or standing.
+- **Uncertain:** Speculative or weak classification evidence, or a near miss.
+
+The three substantive categories are nonexclusive.
+
+Availability
+
+# **48.52%**
+
+818 posts
+
+Workload
+
+# **3.32%**
+
+56 posts
+
+Role change
+
+# **4.09%**
+
+69 posts
+
+None
+
+# **48.22%**
+
+813 posts
+
+| Category              | Positive posts | Negative posts | % of all posts |
+| --------------------- | -------------- | -------------- | -------------- |
+| Availability          | 818            | 868            | 48.52%         |
+| Workload              | 56             | 1,630          | 3.32%          |
+| Role change           | 69             | 1,617          | 4.09%          |
+| None                  | 813            | 873            | 48.22%         |
+| At least one category | 873            | 813            | 51.78%         |
+
+Availability is approximately 14.6 times as prevalent as Workload and 11.9 times as prevalent as Role change under the classification rules.
+
+The results suggest that the dataset is primarily oriented toward reporting whether players can participate, rather than how much they participate or whether their roles have changed.
+
+## **2.2. Distribution across category combinations**
+
+There are eight possible combinations of the three binary categories. Unlike the preceding table, these combinations are mutually exclusive.
+
+| Availability | Workload | Role change | Posts     | Percent  |
+| ------------ | -------- | ----------- | --------- | -------- |
+| 0            | 0        | 0           | 813       | 48.22%   |
+| 1            | 0        | 0           | 753       | 44.66%   |
+| 0            | 1        | 0           | 18        | 1.07%    |
+| 0            | 0        | 1           | 34        | 2.02%    |
+| 1            | 1        | 0           | 33        | 1.96%    |
+| 1            | 0        | 1           | 30        | 1.78%    |
+| 0            | 1        | 1           | 3         | 0.18%    |
+| 1            | 1        | 1           | 2         | 0.12%    |
+| **Total**    |          |             | **1,686** | **100%** |
+
+### **Number of categories per post**
+
+No categories
+
+813 (48.22%)
+
+Exactly one
+
+805 (47.75%)
+
+Exactly two
+
+66 (3.91%)
+
+All three
+
+2 (0.12%)
+
+| Number of categories | Posts     | Percent  |
+| -------------------- | --------- | -------- |
+| Zero                 | 813       | 48.22%   |
+| One                  | 805       | 47.75%   |
+| Two                  | 66        | 3.91%    |
+| Three                | 2         | 0.12%    |
+| **Total**            | **1,686** | **100%** |
+
+Only 68 posts (4.03%) were classified into multiple categories.
+
+## **2.3. Uncertain classifications**
+
+The automated rules flagged **10 posts (0.59%)** for uncertainty.
+
+| Automated uncertainty reason                                 | Posts  |
+| ------------------------------------------------------------ | ------ |
+| Speculative or weak wording in Workload or Role change posts | 10     |
+| Bare usage statistic near miss                               | 0      |
+| Other detected speculative availability wording              | 0      |
+| **Total flagged**                                            | **10** |
+| Not flagged                                                  | 1,676  |
+
+The following are examples of uncertainty flags from the actual dataset.
+
+| Player           | Relevant wording                                           | Reason                            |
+| ---------------- | ---------------------------------------------------------- | --------------------------------- |
+| Quinshon Judkins | “hopes he eventually becomes the starter”                  | Speculative role change           |
+| Saquon Barkley   | “potentially giving Saquon Barkley more goal-line touches” | Speculative workload              |
+| Zach Wilson      | “once again the Dolphins backup”                           | Weak role-change evidence         |
+| Mike White       | “could get some playing time”                              | Speculative workload              |
+| Kyler Murray     | “could have a role”                                        | Speculative role-related language |
+
+**Important limitation:** The uncertainty rules are less reliable than the main category rules. Because they detect speculation at the post level, they can mistakenly flag posts in which speculative language relates to a separate statement. They may also miss subtle near misses. Consequently, 0.59% is the automated flag rate, not a validated estimate of all ambiguous posts.
+
+Uncertain player availability itself was not intended to constitute uncertain classification.
+
+## **2.4. Category share figure**
+
+### **Figure 8. Share of regular-season posts in each category**
+
+N = 1,686 posts
+
+**Availability**
+
+48.52%
+
+818 posts
+
+**Workload**
+
+3.32%
+
+56 posts
+
+**Role change**
+
+4.09%
+
+69 posts
+
+**None**
+
+48.22%
+
+813 posts
+
+Categories overlap, so percentages need not sum to 100%.
+
+Download Figure 8 — Category shares (PNG)⁠
+
+### **Post-level classification data**
+
+Download all 1,686 classified posts (CSV)⁠
+
+The file includes the original post text and metadata, season, week, identified players and teams, position indicators, category labels, matching evidence phrases, uncertainty flags and uncertainty reasons.
+
+This allows the classifications to be independently inspected, corrected, and reproduced.
+
+# **Part 3. Position and week**
+
+## **3.1. Identified players by position**
+
+The player-name dictionary identified 312 distinct players associated with the four requested positions.
+
+| Position           | Identified players | Posts mentioning position | % of all posts |
+| ------------------ | ------------------ | ------------------------- | -------------- |
+| Quarterback (QB)   | 80                 | 451                       | 26.75%         |
+| Running back (RB)  | 73                 | 179                       | 10.62%         |
+| Wide receiver (WR) | 116                | 323                       | 19.16%         |
+| Tight end (TE)     | 43                 | 90                        | 5.34%          |
+
+Posts mentioning multiple players at the same position count once for that position. Posts mentioning players at different positions count once for each represented position.
+
+The complete identified player list, including names, positions, and individual post counts, is provided in the following file.
+
+Download complete list of identified players by position (CSV)⁠
+
+Examples of identified players include:
+
+| QB              | RB                  | WR                  | TE             |
+| --------------- | ------------------- | ------------------- | -------------- |
+| Brock Purdy     | Bucky Irving        | Mike Evans          | George Kittle  |
+| Lamar Jackson   | Christian McCaffrey | Drake London        | Brock Bowers   |
+| Jayden Daniels  | Breece Hall         | Marvin Harrison Jr. | Tucker Kraft   |
+| Aaron Rodgers   | Nick Chubb          | Malik Nabers        | Darren Waller  |
+| Daniel Jones    | Aaron Jones         | Puka Nacua          | Travis Kelce   |
+| Jaxson Dart     | Saquon Barkley      | Chris Godwin        | Dalton Kincaid |
+| Joe Burrow      | Derrick Henry       | George Pickens      | Tyler Higbee   |
+| Jalen Hurts     | Jordan Mason        | Keon Coleman        | David Njoku    |
+| Patrick Mahomes | Josh Jacobs         | CeeDee Lamb         | Evan Engram    |
+| Justin Fields   | Alvin Kamara        | Davante Adams       | Zach Ertz      |
+
+The name dictionary is not an exhaustive, independently verified NFL roster. Players mentioned only by surname or an unrecognized alias may have been missed.
+
+## **3.2. Category distribution by position**
+
+Percentages use the number of posts mentioning the corresponding position as the denominator.
+
+| Position | Total posts | Availability | Workload  | Role change |
+| -------- | ----------- | ------------ | --------- | ----------- |
+| QB       | 451         | 230 (51.0%)  | 31 (6.9%) | 59 (13.1%)  |
+| RB       | 179         | 133 (74.3%)  | 13 (7.3%) | 3 (1.7%)    |
+| WR       | 323         | 237 (73.4%)  | 13 (4.0%) | 3 (0.9%)    |
+| TE       | 90          | 66 (73.3%)   | 3 (3.3%)  | 0 (0.0%)    |
+
+### **Figure 9. Category shares by position**
+
+Availability
+
+Workload
+
+Role change
+
+**QB**
+
+n = 451
+
+51.0%
+
+6.9%
+
+13.1%
+
+**RB**
+
+n = 179
+
+74.3%
+
+7.3%
+
+1.7%
+
+**WR**
+
+n = 323
+
+73.4%
+
+4.0%
+
+0.9%
+
+**TE**
+
+n = 90
+
+73.3%
+
+3.3%
+
+0.0%
+
+All bars share a 0–100% scale.
+
+Download Figure 9 — Position comparison (PNG)⁠
+
+Download position-level counts (CSV)⁠
+
+These are post-level associations, not player-level event classifications. For example, if a post mentions a quarterback and a wide receiver but discusses only the receiver's injury, the post's Availability label contributes to both position groups.
+
+## **3.3. Category distribution by season and week**
+
+Weeks run from Tuesday at 12:00 a.m. through Monday at 11:59 p.m. Eastern Time.
+
+Each table cell reports the number of positively classified posts and the percentage of posts in that particular week.
+
+### **2024 regular season**
+
+| Week      | Total posts | Availability    | Workload      | Role change   |
+| --------- | ----------- | --------------- | ------------- | ------------- |
+| 12        | 70          | 34 (48.6%)      | 6 (8.6%)      | 2 (2.9%)      |
+| 13        | 74          | 37 (50.0%)      | 5 (6.8%)      | 5 (6.8%)      |
+| 14        | 43          | 24 (55.8%)      | 1 (2.3%)      | 3 (7.0%)      |
+| 15        | 65          | 30 (46.2%)      | 1 (1.5%)      | 2 (3.1%)      |
+| 16        | 50          | 26 (52.0%)      | 1 (2.0%)      | 2 (4.0%)      |
+| 17        | 50          | 19 (38.0%)      | 1 (2.0%)      | 0 (0.0%)      |
+| 18        | 58          | 18 (31.0%)      | 2 (3.4%)      | 3 (5.2%)      |
+| **Total** | **410**     | **188 (45.9%)** | **17 (4.1%)** | **17 (4.1%)** |
+
+AvailabilityWorkloadRole change
+
+0%25%50%75%100%12131415161718
+
+Weeks 1–11 are not represented in the uploaded file. Week 12 is partially covered because the dataset begins on November 20, 2024.
+
+### **2025 regular season**
+
+| Week      | Total posts | Availability    | Workload      | Role change   |
+| --------- | ----------- | --------------- | ------------- | ------------- |
+| 1         | 66          | 25 (37.9%)      | 2 (3.0%)      | 2 (3.0%)      |
+| 2         | 69          | 38 (55.1%)      | 1 (1.4%)      | 4 (5.8%)      |
+| 3         | 50          | 35 (70.0%)      | 2 (4.0%)      | 5 (10.0%)     |
+| 4         | 60          | 33 (55.0%)      | 2 (3.3%)      | 2 (3.3%)      |
+| 5         | 38          | 21 (55.3%)      | 0 (0.0%)      | 1 (2.6%)      |
+| 6         | 60          | 29 (48.3%)      | 0 (0.0%)      | 1 (1.7%)      |
+| 7         | 52          | 30 (57.7%)      | 2 (3.8%)      | 2 (3.8%)      |
+| 8         | 48          | 22 (45.8%)      | 2 (4.2%)      | 5 (10.4%)     |
+| 9         | 64          | 27 (42.2%)      | 1 (1.6%)      | 3 (4.7%)      |
+| 10        | 42          | 13 (31.0%)      | 0 (0.0%)      | 1 (2.4%)      |
+| 11        | 75          | 41 (54.7%)      | 2 (2.7%)      | 3 (4.0%)      |
+| 12        | 62          | 33 (53.2%)      | 5 (8.1%)      | 1 (1.6%)      |
+| 13        | 59          | 26 (44.1%)      | 2 (3.4%)      | 1 (1.7%)      |
+| 14        | 38          | 24 (63.2%)      | 1 (2.6%)      | 1 (2.6%)      |
+| 15        | 52          | 24 (46.2%)      | 2 (3.8%)      | 6 (11.5%)     |
+| 16        | 58          | 28 (48.3%)      | 1 (1.7%)      | 4 (6.9%)      |
+| 17        | 58          | 33 (56.9%)      | 1 (1.7%)      | 0 (0.0%)      |
+| 18        | 66          | 17 (25.8%)      | 1 (1.5%)      | 3 (4.5%)      |
+| **Total** | **1,017**   | **499 (49.1%)** | **27 (2.7%)** | **45 (4.4%)** |
+
+AvailabilityWorkloadRole change
+
+0%25%50%75%100%123456789101112131415161718
+
+### **2026 regular season**
+
+| Week      | Total posts | Availability    | Workload      | Role change  |
+| --------- | ----------- | --------------- | ------------- | ------------ |
+| 1         | 61          | 24 (39.3%)      | 3 (4.9%)      | 2 (3.3%)     |
+| 2         | 39          | 24 (61.5%)      | 3 (7.7%)      | 1 (2.6%)     |
+| 3         | 44          | 21 (47.7%)      | 2 (4.5%)      | 1 (2.3%)     |
+| 4         | 28          | 21 (75.0%)      | 0 (0.0%)      | 0 (0.0%)     |
+| 5         | 44          | 17 (38.6%)      | 1 (2.3%)      | 0 (0.0%)     |
+| 6         | 40          | 23 (57.5%)      | 3 (7.5%)      | 2 (5.0%)     |
+| 7\*       | 3           | 1 (33.3%)       | 0 (0.0%)      | 1 (33.3%)    |
+| **Total** | **259**     | **131 (50.6%)** | **12 (4.6%)** | **7 (2.7%)** |
+
+AvailabilityWorkloadRole change
+
+0%25%50%75%100%1234567\*
+
+\\\* Week 7 is incomplete and contains only three posts because the dataset ends on October 21, 2026, Eastern Time. Its percentages should not be used to infer a weekly trend.
+
+Download Figure 10 — Weekly category patterns across all three seasons (PNG)⁠
+
+Download weekly category counts (CSV)⁠
+
+## **3.4. Main differences and reliability**
+
+### **Differences between positions**
+
+| Comparison             | Difference              | Interpretation                      |
+| ---------------------- | ----------------------- | ----------------------------------- |
+| RB vs. QB Availability | +23.3 percentage points | Large descriptive difference        |
+| WR vs. QB Availability | +22.4 pp                | Large descriptive difference        |
+| TE vs. QB Availability | +22.3 pp                | Large descriptive difference        |
+| QB vs. RB Role change  | +11.4 pp                | Large descriptive difference        |
+| QB vs. WR Role change  | +12.2 pp                | Large descriptive difference        |
+| QB vs. TE Role change  | +13.1 pp                | Large difference; smaller TE sample |
+| RB vs. QB Workload     | +0.4 pp                 | Negligible difference               |
+| RB vs. WR Workload     | +3.3 pp                 | Limited evidence                    |
+| RB vs. TE Workload     | +4.0 pp                 | Limited evidence                    |
+
+**Availability:** Running back, wide receiver, and tight end posts have remarkably similar Availability shares of approximately 73–74%, compared with 51% for quarterback posts. This is one of the strongest descriptive patterns in the dataset.
+
+**Role change:** Quarterbacks are associated with considerably more role-change reporting than other positions. The language concerning starting jobs, benching, and replacement appears particularly important for quarterbacks.
+
+**Workload:** Running backs and quarterbacks have the highest observed shares, but they differ by less than one percentage point. The number of Workload posts is too small to confidently establish a clear ordering across the four positions.
+
+The absence of detected Role change posts mentioning tight ends should not be interpreted as evidence that tight ends never experience role changes.
+
+### **Differences across weeks**
+
+| Observed pattern                            | Counts supporting it | Interpretation                |
+| ------------------------------------------- | -------------------- | ----------------------------- |
+| Availability is high throughout the dataset | 818 posts overall    | Strong descriptive pattern    |
+| 2024 Week 18 Availability declines          | 18 of 58 posts       | Notable                       |
+| 2025 Week 18 Availability declines          | 17 of 66 posts       | Notable recurring pattern     |
+| 2025 Week 3 Availability is elevated        | 35 of 50 posts       | Substantial weekly difference |
+| 2026 Week 4 Availability is elevated        | 21 of 28 posts       | Suggestive; smaller sample    |
+| 2025 Week 15 Role change increases          | 6 of 52 posts        | Limited evidence              |
+| 2026 Week 7 Role change reaches 33.3%       | 1 of 3 posts         | Unreliable                    |
+
+The most interesting recurring temporal pattern is the decline in Availability language during Week 18 of both completed seasons.
+
+### **Week 18 compared with other observed weeks**
+
+2024: Other weeks
+
+**48.3%**
+
+170 of 352 posts
+
+2024: Week 18
+
+**31%**
+
+18 of 58 posts
+
+2025: Other weeks
+
+**50.7%**
+
+482 of 951 posts
+
+2025: Week 18
+
+**25.8%**
+
+17 of 66 posts
+
+The Week 18 decrease is approximately 17.3 percentage points in 2024 and 24.9 percentage points in 2025. Its recurrence across two seasons makes it worth further investigation, although two seasons are insufficient to establish a general NFL-wide pattern.
+
+There is no comparably clear, sustained weekly pattern for Workload or Role change.
+
+### **Which findings are large enough to rely on?**
+
+| Finding                                                             | Descriptive reliability        |
+| ------------------------------------------------------------------- | ------------------------------ |
+| Availability dominates category-related language                    | Relatively high                |
+| Availability is more prevalent in RB, WR and TE posts than QB posts | Relatively high                |
+| QB posts contain more Role change language                          | Relatively high                |
+| Availability declines in Week 18                                    | Moderate; requires replication |
+| RB posts contain more Workload language than QB posts               | Low                            |
+| Individual weekly Workload or Role change spikes                    | Low                            |
+| Differences between incomplete seasons                              | Low                            |
+
+These reliability assessments are based on observed effect sizes, counts, and consistency, rather than formal statistical significance tests.
+
+Posts are not necessarily independent observations: multiple posts may describe the same player, injury, or news event. Position groups also overlap. Therefore, conventional independent-sample significance tests would risk overstating the strength of the evidence.
+
+The strongest conclusions are appropriate as descriptive statements about this dataset under the specified rules, not definitive claims about the entire NFL or all NFL news coverage.
+
+# **Method statement**
+
+**Data selection and weeks.** I loaded all 3,811 CSV rows and retained 1,686 regular-season posts. I converted `created_at` from UTC to `America/New_York`, accounting for daylight saving time. I defined Week 1 as the Tuesday-through-Monday window containing the official opening game and constructed 18 consecutive weekly windows for each season.
+
+| Season | Week 1 window begins | Week 18 window ends |
+| ------ | -------------------- | ------------------- |
+| 2024   | September 3, 2024    | January 6, 2025     |
+| 2025   | September 2, 2025    | January 5, 2026     |
+| 2026   | September 8, 2026    | January 11, 2027    |
+
+These boundaries were derived from official NFL regular-season schedules.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://media.nfl.com\&sz=32)
+
+NFL Communications+2
+
+&#x20;Opening-week days before kickoff and the Monday following the final Sunday games were included to maintain the requested weekly windows.
+
+
+
+**Player and team identification.** I extracted candidate player names from position-prefixed text, supplemented them with recognizable player names, and matched those names against the posts. Recognized spelling variants, punctuation variants, and aliases were consolidated. Teams were identified using explicit franchise names and common nicknames. Each entity was counted at most once per post. I did not infer a team from its player's affiliation.
+
+**Word and phrase frequency.** I lowercased the text, removed URLs, and tokenized words. I used the scikit-learn English stopword dictionary for individual words and excluded standalone numbers and single-character tokens. Stopwords were retained in contiguous two- through five-word phrases, which did not cross selected sentence or line boundaries. Words were not stemmed or lemmatized. Some contractions, such as “he's,” remain because they are not removed by the selected tokenization and stopword procedure.
+
+**Category classification.** I used automated keyword and regular-expression rules informed by your definitions and labeled examples, rather than individually reading and manually classifying all 1,686 posts. The principal indicators were:
+
+| Category     | Keyword and phrase indicators                                                                                                                                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Availability | injury, injured, concussion, illness, suspended, suspension, injured reserve, IR, PUP, NFI, questionable, doubtful, day-to-day, inactive, ruled out, will miss, will play, ready to play, return from, surgery, hamstring, ankle, ACL, Achilles, carted off, good to go |
+| Workload     | snap count, monitored snaps, more touches, fewer carries, increased targets, playing time, workload, splitting reps, first-team reps, full participant, limited participant, limited practice, did not practice, ramping up, pitch count                                |
+| Role change  | new starter, becomes the starter, promoted to backup, QB1, RB1, will start, first start, starting job, goes to the bench, benched, replacement, takes over, depth chart, position switch, quarterback change                                                            |
+| Uncertain    | potentially, possibly, could, might, may, hopes, speculation, rumors, weak backup wording, bare numerical usage statistics                                                                                                                                              |
+
+The exact rules, name dictionary, and stopword list are available for reproducibility.
+
+Download complete classification rules and dictionaries (TXT)⁠
+
+**Position identification.** I assigned positions using explicit position abbreviations associated with player names in the dataset, supplemented with known player positions. I then matched the recognized player names across posts. A post could contribute to multiple position groups.
+
+**Limitations.** The name extraction and category classification were not exhaustively manually validated. The rules may miss indirect language, unfamiliar aliases, and nuanced role changes, or produce false positives when keywords appear in unrelated contexts. The uncertainty flag is especially sensitive to these limitations. No inter-coder reliability assessment or independently labeled validation sample was used. Accordingly, these results are suitable for exploratory analysis, with manual validation recommended before using the precise category percentages in a formal research publication.

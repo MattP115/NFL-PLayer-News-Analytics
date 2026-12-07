@@ -1,0 +1,1712 @@
+---
+title: "NFL Player-News Analysis Working File"
+format: html
+execute:
+  echo: true
+---
+
+# Overview
+
+This working file prepares a retrieved snapshot of Ian Rapoport’s Bluesky posts for NFL player-news analysis. The workflow audits the source data, assigns posts to regular-season reporting windows, summarizes posting activity and text length, and develops a manually reviewed eligibility pilot. It then builds a player-name dictionary and tests whether eligible pilot posts can be linked to identifiable NFL players.
+
+The analysis distinguishes posts published during regular-season windows from posts that contain eligible player news. Publication timing establishes the source corpus; manual review determines substantive eligibility.
+
+
+## Setup
+
+Load the packages used for data preparation, date handling, analysis, visualization, and NFL reference data.
+
+```{r}
+#| label: setup-analysis
+# setwd("Project")
+library(tidyverse)
+library(lubridate)
+library(nflreadr)
+library(quanteda)
+library(tidytext)
+```
+
+
+## Load the source snapshot
+
+Import the saved Bluesky snapshot with explicit column types for timestamps, engagement counts, and repost/reply indicators. Inspect parsing problems and the dataset structure before preparing the analysis corpus.
+
+```{r}
+#| label: load-rapoport-snapshot
+
+rapoport_snapshot <- readr::read_csv(
+  "data/raw/nfl_player_news_posts_bluesky.csv",
+  col_types = cols(
+    .default = col_character(),
+    created_at = col_datetime(),
+    like_count = col_double(),
+    repost_count = col_double(),
+    reply_count = col_double(),
+    is_repost = col_logical(),
+    is_reply = col_logical()
+  )
+)
+
+readr::problems(rapoport_snapshot)
+
+glimpse(rapoport_snapshot)
+```
+
+### Prepare post text
+
+Replace nonbreaking spaces and standardize whitespace while preserving the original text column. Create a whitespace-delimited word count and a publication-month variable for descriptive analysis.
+
+```{r}
+#| label: prepare-source-corpus
+
+rapoport_clean <- rapoport_snapshot |>
+  mutate(
+    text_clean = text |>
+      str_replace_all("\u00A0", " ") |>
+      str_squish(),
+
+    word_count = str_count(text_clean, "\\S+"),
+
+    publication_month = floor_date(
+      created_at,
+      unit = "month"
+    )
+  )
+```
+
+### Audit source quality and coverage
+
+Check for missing identifiers, duplicate post URIs, blank text, missing timestamps, and incomplete repost/reply indicators. Summarize the observed date range and author identities to assess the contents of the retrieved snapshot.
+
+These checks describe potential data-quality issues; they do not remove or resolve affected records.
+
+```{r}
+#| label: audit-source-corpus
+
+corpus_audit <- rapoport_clean |>
+  summarise(
+    total_posts = n(),
+
+    missing_post_uri = sum(
+      is.na(post_uri) | str_trim(post_uri) == ""
+    ),
+
+    duplicate_post_uris = sum(
+      duplicated(
+        post_uri[
+          !is.na(post_uri) & str_trim(post_uri) != ""
+        ]
+      )
+    ),
+
+    blank_text = sum(
+      is.na(text_clean) | text_clean == ""
+    ),
+
+    missing_dates = sum(is.na(created_at)),
+
+    reposts = sum(is_repost %in% TRUE),
+
+    replies = sum(is_reply %in% TRUE),
+
+    unknown_repost_flags = sum(is.na(is_repost)),
+
+    unknown_reply_flags = sum(is.na(is_reply)),
+
+    median_words = median(word_count, na.rm = TRUE)
+  )
+
+corpus_audit |>
+  print(width = Inf)
+
+date_coverage <- rapoport_clean |>
+  filter(!is.na(created_at)) |>
+  summarise(
+    earliest_post = min(created_at),
+    latest_post = max(created_at)
+  )
+
+date_coverage
+
+rapoport_clean |>
+  count(author_handle, author_did, sort = TRUE) |>
+  print(width = Inf)
+```
+
+## Define regular-season reporting windows
+
+Load NFL schedules for the study seasons and retain regular-season games. The schedule provides the season and week reference used to organize publication activity.
+
+```{r}
+#| label: load-nfl-schedules
+
+nfl_schedule <- nflreadr::load_schedules(
+  seasons = c(2024, 2025, 2026)
+)
+
+regular_schedule <- nfl_schedule |>
+  filter(game_type == "REG") |>
+  mutate(gameday = as.Date(gameday))
+```
+
+### Construct weekly boundaries
+
+For each season and NFL week, identify the earliest and latest scheduled game dates. Define a Tuesday–Monday publication window beginning on the Tuesday on or before the first game.
+
+Represent each window as a half-open interval: the opening Tuesday at midnight is included, while the following Tuesday at midnight is excluded. Timestamp boundaries use Eastern Time.
+
+```{r}
+#| label: build-regular-season-week-reference
+
+nfl_week_reference <- regular_schedule |>
+  group_by(season, week) |>
+  summarise(
+    first_game = min(gameday),
+    last_game = max(gameday),
+    .groups = "drop"
+  ) |>
+  mutate(
+    week_start_date = as.Date(
+      floor_date(
+        first_game,
+        unit = "week",
+        week_start = 2
+      )
+    ),
+
+    week_end_date = week_start_date + days(7),
+
+    week_start = as.POSIXct(
+      paste(week_start_date, "00:00:00"),
+      tz = "America/New_York"
+    ),
+
+    week_end = as.POSIXct(
+      paste(week_end_date, "00:00:00"),
+      tz = "America/New_York"
+    )
+  ) |>
+  arrange(season, week)
+
+nfl_week_reference |>
+  select(
+    season,
+    week,
+    first_game,
+    last_game,
+    week_start_date,
+    week_end_date
+  ) |>
+  print(n = 60, width = Inf)
+```
+
+### Validate game coverage
+
+Confirm that every week's final scheduled game falls before the reporting window closes. This check identifies weeks whose game dates would extend beyond the proposed Tuesday–Monday window.
+
+```{r}
+#| label: validate-coverage
+stopifnot(
+  all(
+    nfl_week_reference$last_game <
+      nfl_week_reference$week_end_date
+  )
+)
+```
+
+
+### Assign posts to NFL weeks
+
+Expand the reporting windows into a daily lookup table and verify that no date belongs to multiple windows. Convert each post timestamp to its Eastern Time publication date, then join that date to the NFL season and week reference.
+
+Retain matched posts as the regular-season source corpus. Unmatched records remain in the labeled source table for auditing.
+
+```{r}
+#| label: assign-regular-season-weeks
+
+regular_date_reference <- nfl_week_reference |>
+  mutate(
+    publication_date_et = map2(
+      week_start_date,
+      week_end_date,
+      ~ seq.Date(
+        from = .x,
+        to = .y - 1,
+        by = "day"
+      )
+    )
+  ) |>
+  select(season, week, publication_date_et) |>
+  unnest(publication_date_et)
+
+stopifnot(
+  !anyDuplicated(
+    regular_date_reference$publication_date_et
+  )
+)
+
+rapoport_week_labeled <- rapoport_clean |>
+  mutate(
+    publication_date_et = as.Date(
+      created_at,
+      tz = "America/New_York"
+    )
+  ) |>
+  left_join(
+    regular_date_reference,
+    by = "publication_date_et"
+  )
+
+rapoport_regular_source <- rapoport_week_labeled |>
+  filter(!is.na(season), !is.na(week))
+
+rapoport_week_labeled |>
+  summarise(
+    source_posts = n(),
+    regular_season_window_posts = sum(!is.na(week)),
+    outside_regular_windows_or_missing_date =
+      sum(is.na(week))
+  ) |>
+  print(width = Inf)
+```
+
+## Describe weekly source coverage
+
+Count retrieved posts by season and NFL week, including zero-count windows that overlap the observed timestamp span. Flag windows that extend beyond the earliest or latest retrieved timestamp as partial boundary windows.
+
+The chart describes retrieved posting volume. A window within the observed span is not, by itself, evidence that collection was complete.
+
+```{r}
+#| label: plot-regular-season-source-posts
+#| fig-width: 7
+#| fig-height: 7
+#| fig-align: center
+
+snapshot_start <- min(
+  rapoport_clean$created_at,
+  na.rm = TRUE
+)
+
+snapshot_end <- max(
+  rapoport_clean$created_at,
+  na.rm = TRUE
+)
+
+weekly_source_counts <- rapoport_regular_source |>
+  count(season, week, name = "posts")
+
+weekly_post_counts <- nfl_week_reference |>
+  filter(
+    week_start <= snapshot_end,
+    week_end > snapshot_start
+  ) |>
+  left_join(
+    weekly_source_counts,
+    by = c("season", "week")
+  ) |>
+  mutate(
+    posts = replace_na(posts, 0L),
+
+    boundary_coverage = if_else(
+      week_start < snapshot_start |
+        week_end > snapshot_end,
+      "Partial window",
+      "Within span"
+    )
+  )
+
+weekly_posts_plot <- ggplot(
+  weekly_post_counts,
+  aes(
+    x = week,
+    y = posts,
+    fill = boundary_coverage
+  )
+) +
+  geom_col(width = 0.8) +
+  facet_wrap(~ season, ncol = 1) +
+  scale_x_continuous(
+    breaks = 1:18,
+    limits = c(0.5, 18.5)
+  ) +
+  scale_y_continuous(
+    breaks = scales::breaks_pretty(n = 4),
+    labels = scales::label_number(accuracy = 1),
+    expand = expansion(mult = c(0, 0.08))
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Within span" = "#365F91",
+      "Partial window" = "#D9822B"
+    ),
+    breaks = c(
+      "Within span",
+      "Partial window"
+    )
+  ) +
+  labs(
+    title = "Retrieved Rapoport Posts by NFL Week",
+    x = "NFL regular-season week",
+    y = "Retrieved posts",
+    fill = NULL,
+    caption = paste(
+      "Tuesday–Monday publication windows, Eastern Time.",
+      sep = "\n"
+    )
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title.position = "plot",
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold",
+      size = 14
+    ),
+    plot.subtitle = element_text(
+      hjust = 0.5,
+      size = 10,
+      margin = margin(b = 12)
+    ),
+    axis.title.y = element_text(
+      margin = margin(r = 10)
+    ),
+    axis.title.x = element_text(
+      margin = margin(t = 10)
+    ),
+    axis.text = element_text(size = 10),
+    strip.text = element_text(
+      face = "bold",
+      size = 11
+    ),
+    panel.spacing.y = grid::unit(1, "lines"),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom",
+    legend.text = element_text(size = 9),
+    plot.caption = element_text(
+      hjust = 0,
+      size = 8,
+      margin = margin(t = 10)
+    ),
+    plot.margin = margin(12, 16, 12, 12)
+  )
+
+weekly_posts_plot
+```
+
+### Save weekly coverage outputs
+
+Export the weekly posting figure, the underlying counts, and the NFL week reference table for reporting and subsequent analysis.
+
+```{r}
+#| label: save-weekly-source-figure
+
+dir.create(
+  "output/preliminary",
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+ggsave(
+  filename = "output/preliminary/regular_season_weekly_source_posts.png",
+  plot = weekly_posts_plot,
+  width = 7,
+  height = 7,
+  units = "in",
+  dpi = 600,
+  bg = "white"
+)
+
+write_csv(
+  weekly_post_counts,
+  "output/preliminary/regular_season_weekly_source_counts.csv"
+)
+
+write_csv(
+  nfl_week_reference,
+  "output/preliminary/nfl_week_reference.csv"
+)
+```
+
+### Summarize coverage by season
+
+Summarize the number of represented reporting windows, the first and last included NFL weeks, total retrieved posts, and the number of partial boundary windows.
+
+```{r}
+#| label: summarize-regular-season-source-coverage
+
+regular_season_coverage <- weekly_post_counts |>
+  group_by(season) |>
+  summarise(
+    reporting_windows = n(),
+    first_week = min(week),
+    last_week = max(week),
+    retrieved_posts = sum(posts),
+    partial_windows = sum(
+      boundary_coverage == "Partial snapshot window"
+    ),
+    .groups = "drop"
+  )
+
+regular_season_coverage |>
+  print(width = Inf)
+```
+
+
+
+## Describe post length
+
+Plot the distribution of word counts among posts assigned to regular-season windows. Five-word histogram bins provide an initial view of how much text is available for later eligibility review and player identification.
+
+```{r}
+#| label: plot-regular-season-post-length
+#| fig-width: 7
+#| fig-height: 4.5
+#| fig-align: center
+
+post_length_plot <- rapoport_regular_source |>
+  filter(!is.na(word_count)) |>
+  ggplot(aes(x = word_count)) +
+  geom_histogram(
+    binwidth = 5,
+    boundary = 0,
+    fill = "#365F91",
+    color = "white"
+  ) +
+  scale_y_continuous(
+    breaks = scales::breaks_pretty(n = 5),
+    labels = scales::label_number(accuracy = 1),
+    expand = expansion(mult = c(0, 0.05))
+  ) +
+  labs(
+    title = "Length of Retrieved Regular-Season Posts",
+    x = "Words per post",
+    y = "Retrieved posts"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title.position = "plot",
+    plot.title = element_text(
+      hjust = 0.5,
+      face = "bold",
+      size = 14
+    ),
+    plot.subtitle = element_text(
+      hjust = 0.5,
+      size = 10,
+      margin = margin(b = 12)
+    ),
+    axis.title.y = element_text(
+      margin = margin(r = 10)
+    ),
+    axis.title.x = element_text(
+      margin = margin(t = 10)
+    ),
+    axis.text = element_text(size = 10),
+    panel.grid.minor = element_blank(),
+    plot.margin = margin(12, 16, 12, 12)
+  )
+
+post_length_plot
+```
+
+### Summarize text length
+
+Calculate the number of posts, missing word counts, median and mean word counts, and the shortest and longest posts in the regular-season source corpus.
+
+```{r}
+#| label: summarize-regular-season-post-length
+
+regular_post_length_summary <- rapoport_regular_source |>
+  summarise(
+    total_posts = n(),
+    missing_word_counts = sum(is.na(word_count)),
+    median_words = median(word_count, na.rm = TRUE),
+    mean_words = mean(word_count, na.rm = TRUE),
+    shortest_post = min(word_count, na.rm = TRUE),
+    longest_post = max(word_count, na.rm = TRUE)
+  )
+
+regular_post_length_summary |>
+  print(width = Inf)
+```
+
+
+### Save text-length outputs
+
+Export the post-length histogram and summary statistics for use in preliminary reporting.
+
+```{r}
+#| label: save-regular-season-post-length
+
+dir.create(
+  "output/preliminary",
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+ggsave(
+  filename = "output/preliminary/regular_season_post_lengths.png",
+  plot = post_length_plot,
+  width = 7,
+  height = 4.5,
+  units = "in",
+  dpi = 600,
+  bg = "white"
+)
+
+write_csv(
+  regular_post_length_summary,
+  "output/preliminary/regular_season_post_length_summary.csv"
+)
+```
+
+## Load entity reference data
+
+Load player and team reference tables. The following steps use the player reference to construct candidate names and retain stable player identifiers.
+
+```{r}
+#| label: load-entity-reference-data
+
+player_reference_raw <- nflreadr::load_players()
+
+team_reference_raw <- nflreadr::load_teams(current = TRUE)
+```
+
+### Load study-season rosters
+
+Load rosters for the study seasons and inspect the available identifier, name, position, season, and team fields. These records identify players represented on rosters during the study period.
+
+```{r}
+#| label: load-study-season-rosters
+
+study_rosters_raw <- nflreadr::load_rosters(
+  seasons = c(2024, 2025, 2026)
+)
+
+names(study_rosters_raw)
+
+study_rosters_raw |>
+  select(
+    matches(
+      "gsis|name|position|season|team"
+    )
+  ) |>
+  slice_head(n = 10) |>
+  print(width = Inf)
+```
+
+
+### Build a normalized player-name dictionary
+
+Define a shared normalization function for player names and post text. Convert text to lowercase, remove apostrophes, replace other nonalphanumeric characters with spaces, and standardize whitespace.
+
+Generate name variants from the available display, first, common-first, and football-name fields. Retain variants with at least two space-separated components, associate them with GSIS player identifiers, and flag QB, RB, WR, and TE as the positions of interest.
+
+```{r}
+#| label: build-player-name-dictionary
+normalize_entity_text <- function(x) {
+  x |>
+    str_to_lower() |>
+    str_replace_all("[‘’']", "") |>
+    str_replace_all("[^\\p{L}\\p{N}]+", " ") |>
+    str_squish()
+}
+
+player_name_dictionary <- player_reference_raw |>
+  transmute(
+    gsis_id,
+    player_name = display_name,
+    position,
+    rookie_season,
+    last_season,
+
+    in_scope_position = position %in%
+      c("QB", "RB", "WR", "TE"),
+
+    display_variant = display_name,
+
+    first_last_variant = str_c(
+      first_name, last_name, sep = " "
+    ),
+
+    common_last_variant = str_c(
+      common_first_name, last_name, sep = " "
+    ),
+
+    football_last_variant = str_c(
+      football_name, last_name, sep = " "
+    )
+  ) |>
+  pivot_longer(
+    cols = ends_with("_variant"),
+    names_to = "name_source",
+    values_to = "name_variant"
+  ) |>
+  filter(
+    !is.na(gsis_id),
+    !is.na(name_variant),
+    str_trim(name_variant) != ""
+  ) |>
+  mutate(
+    match_name = normalize_entity_text(name_variant)
+  ) |>
+  filter(str_detect(match_name, " ")) |>
+  distinct(gsis_id, match_name, .keep_all = TRUE)
+```
+
+
+### Audit ambiguous names
+
+Identify normalized name variants associated with multiple player identifiers. Preserve position and career-season information to support inspection of names that cannot uniquely identify a player.
+
+```{r}
+#| label: audit-player-name-ambiguity
+
+ambiguous_player_names <- player_name_dictionary |>
+  group_by(match_name) |>
+  summarise(
+    player_ids = n_distinct(gsis_id),
+
+    possible_players = str_c(
+      sort(unique(
+        str_c(
+          player_name,
+          " [",
+          coalesce(position, "unknown"),
+          "; ID=", gsis_id,
+          "; rookie=",
+          coalesce(as.character(rookie_season), "?"),
+          "; last=",
+          coalesce(as.character(last_season), "?"),
+          "]"
+        )
+      )),
+      collapse = "; "
+    ),
+
+    .groups = "drop"
+  ) |>
+  filter(player_ids > 1L) |>
+  arrange(match_name)
+
+ambiguous_player_names |>
+  print(n = 10, width = Inf)
+```
+
+### Restrict candidates to study-period rosters
+
+Summarize each player's roster seasons and positions, then attach those details to the name dictionary. Retain candidate names for players appearing in at least one study-season roster.
+
+This restriction uses membership anywhere in the study period; it does not yet require a player's roster season to match the season of an individual post.
+
+```{r}
+#| label: add-study-period-player-reference
+
+study_roster_ids <- study_rosters_raw |>
+  filter(
+    !is.na(gsis_id),
+    str_trim(gsis_id) != ""
+  ) |>
+  group_by(gsis_id) |>
+  summarise(
+    roster_seasons = str_c(
+      sort(unique(season)),
+      collapse = ", "
+    ),
+
+    roster_positions = str_c(
+      sort(unique(
+        position[!is.na(position)]
+      )),
+      collapse = ", "
+    ),
+
+    in_study_rosters = TRUE,
+    .groups = "drop"
+  )
+
+player_name_dictionary <- player_name_dictionary |>
+  select(
+    -any_of(c(
+      "roster_seasons",
+      "roster_positions",
+      "in_study_rosters"
+    ))
+  ) |>
+  left_join(
+    study_roster_ids,
+    by = "gsis_id"
+  ) |>
+  mutate(
+    in_study_rosters = replace_na(
+      in_study_rosters,
+      FALSE
+    )
+  )
+
+study_player_candidates <- player_name_dictionary |>
+  filter(in_study_rosters)
+
+tibble(
+  all_reference_players = n_distinct(
+    player_name_dictionary$gsis_id
+  ),
+
+  study_roster_reference_players = n_distinct(
+    study_player_candidates$gsis_id
+  ),
+
+  study_player_name_variants = nrow(
+    study_player_candidates
+  )
+) |>
+  print(width = Inf)
+```
+
+### Recheck ambiguity within the study population
+
+Repeat the ambiguity audit after restricting the dictionary to study-period roster players. Report normalized names that still map to multiple player identifiers.
+
+```{r}
+#| label: audit-study-period-name-ambiguity
+
+study_ambiguous_names <- study_player_candidates |>
+  group_by(match_name) |>
+  summarise(
+    player_ids = n_distinct(gsis_id),
+
+    possible_players = str_c(
+      sort(unique(
+        str_c(
+          player_name,
+          " [",
+          coalesce(position, "unknown"),
+          "; ID=", gsis_id,
+          "; roster seasons=", roster_seasons,
+          "]"
+        )
+      )),
+      collapse = "; "
+    ),
+
+    .groups = "drop"
+  ) |>
+  filter(player_ids > 1L) |>
+  arrange(match_name)
+
+tibble(
+  ambiguous_study_name_variants =
+    nrow(study_ambiguous_names)
+)
+
+study_ambiguous_names |>
+  print(n = 20, width = Inf)
+```
+
+
+# Answering the research questions
+
+## RQ 1.1-1.3
+
+This will build a quanteda corpus with one document per post, then tokenize it. Hyphens are split, and numbers, punctuation, symbols, and URLs are removed. Tokens are lowercased and English stop words are dropped, so the counts below reflect content words.
+
+```{r}
+#| label: tokenize
+rq1_corpus <- corpus(
+  rapoport_regular_source,
+  docid_field = "post_uri",
+  text_field = "text_clean"
+)
+
+rq1_tokens <- tokens(
+  rq1_corpus,
+  split_hyphens = TRUE,
+  remove_numbers = TRUE,
+  remove_punct = TRUE,
+  remove_symbols = TRUE,
+  remove_url = TRUE
+) |>
+  tokens_tolower() |>
+  tokens_remove(quanteda::stopwords("english"))
+
+stopifnot(ndoc(rq1_tokens) == nrow(rapoport_regular_source))
+```
+
+ The check confirms there is one tokenized document for each eligible post, so later counts are per post.
+
+This will convert the tokens into a document-feature matrix. For each word, record its total occurrences and the number of posts that contain it.
+
+```{r}
+#| label: word-frequencies
+rq1_dfm <- dfm(rq1_tokens)
+
+word_frequencies <- tibble(
+  word = featnames(rq1_dfm),
+  occurrences = as.numeric(colSums(rq1_dfm)),
+  posts = as.numeric(docfreq(rq1_dfm))
+) |>
+  arrange(desc(occurrences))
+
+word_frequencies
+```
+
+The table is sorted by total occurrences. The leading words ("qb," "injury," and "wr") are the basis for RQ1.1.
+
+
+Weight each word by its share within a post and by how rare it is across posts, trimming to words in at least five posts. For each post, keep its three highest-scoring terms, then count the posts where each word is among those three.
+
+```{r}
+#| label: tfidf-per-post
+rq1_tfidf <- rq1_dfm |>
+  dfm_tfidf(scheme_tf = "prop") |>
+  dfm_trim(min_docfreq = 5, docfreq_type = "count")
+
+stopifnot(ndoc(rq1_tfidf) == nrow(rapoport_regular_source))
+
+tfidf_long <- rq1_tfidf |>
+  convert(to = "data.frame") |>
+  as_tibble() |>
+  rename(post_uri = doc_id) |>
+  pivot_longer(-post_uri, names_to = "word", values_to = "tfidf") |>
+  filter(tfidf > 0)
+
+top_term_per_post <- tfidf_long |>
+  group_by(post_uri) |>
+  slice_max(tfidf, n = 3, with_ties = FALSE) |>
+  ungroup()
+
+top_term_summary <- top_term_per_post |>
+  count(word, name = "posts_where_top3") |>
+  arrange(desc(posts_where_top3))
+
+top_term_summary |> slice_head(n = 20)
+```
+
+The table lists the 20 words that most often rank in a post's top three, which answers RQ1.3. Because each post contributes at most three terms, the counts show how many posts a word helps to distinguish, not how often it appears.
+
+Rebuild the tokens without removing stop words, numbers, or punctuation, so phrases keep their original word order. Count two- to five-word sequences that appear at least five times, and keep only phrases made entirely of words.
+
+```{r}
+#| label: ngrams
+rq1_tokens_ngram <- tokens(
+  rq1_corpus,
+  split_hyphens  = TRUE,
+  remove_numbers = FALSE,
+  remove_punct   = FALSE,
+  remove_symbols = FALSE,
+  remove_url     = TRUE
+) |>
+  tokens_tolower()
+
+word_pattern <- "^[a-z]+(['’][a-z]+)?$"
+
+count_ngrams <- function(toks, n, min_count = 5) {
+  d <- dfm(tokens_ngrams(toks, n = n, concatenator = "_"))
+  tibble(
+    ngram       = featnames(d),
+    occurrences = as.numeric(colSums(d)),
+    posts       = as.numeric(docfreq(d))
+  ) |>
+    filter(occurrences >= min_count) |>
+    mutate(parts = str_split(ngram, "_", simplify = FALSE)) |>
+    filter(map_lgl(parts, ~ all(str_detect(.x, word_pattern)))) |>
+    mutate(ngram = str_replace_all(ngram, "_", " ")) |>
+    select(-parts) |>
+    arrange(desc(occurrences))
+}
+
+bigram_counts  <- count_ngrams(rq1_tokens_ngram, 2)
+trigram_counts <- count_ngrams(rq1_tokens_ngram, 3)
+quadgram_counts <- count_ngrams(rq1_tokens_ngram, 4)
+pentagram_counts <- count_ngrams(rq1_tokens_ngram, 5)
+```
+
+ Four tables of phrase counts are stored, one for each length. They answer RQ1.2 and include conventions like "per me and mike garafolo."
+
+
+Define a shared plot theme, then build charts for the top words, TF-IDF terms, bigrams and trigrams, and quadgrams and pentagrams. Each chart's caption states the cutoff and what was excluded.
+
+```{r}
+#| label: figures-patterns
+plot_theme <- theme_minimal(base_size = 11) +
+  theme(
+    plot.title.position = "plot",
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 14),
+    axis.title.x = element_text(margin = margin(t = 10)),
+    axis.text = element_text(size = 10),
+    strip.text = element_text(face = "bold", size = 11),
+    panel.spacing.y = grid::unit(1, "lines"),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.y = element_blank(),
+    plot.caption = element_text(hjust = 0, size = 8, margin = margin(t = 10)),
+    plot.margin = margin(12, 16, 12, 12)
+  )
+
+words_plot <- word_frequencies |>
+  slice_head(n = 20) |>
+  ggplot(aes(x = occurrences, y = reorder(word, occurrences))) +
+  geom_col(fill = "#365F91", width = 0.75) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(
+    title = "Most Frequent Words in Regular-Season Posts",
+    x = "Occurrences", y = NULL,
+    caption = "Top 20 words. Stop words, URLs, and numeric tokens removed."
+  ) +
+  plot_theme
+
+tfidf_plot <- top_term_summary |>
+  slice_head(n = 20) |>
+  ggplot(aes(x = posts_where_top3, y = reorder(word, posts_where_top3))) +
+  geom_col(fill = "#365F91", width = 0.75) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(
+    title = "Terms Most Often Distinguishing Individual Posts",
+    x = "Posts where term is a top-3 TF-IDF term",
+    y = NULL,
+    caption = paste(
+      "Top 20 terms. Each post is one document; terms appear in at least 5 posts.",
+      sep = "\n"
+    )
+  ) +
+  plot_theme
+
+ngram_plot <- bind_rows(
+  bigram_counts |> slice_head(n = 15) |> mutate(type = "Bigrams"),
+  trigram_counts |> slice_head(n = 15) |> mutate(type = "Trigrams")
+) |>
+  ggplot(aes(
+    x = occurrences,
+    y = tidytext::reorder_within(ngram, occurrences, type)
+  )) +
+  geom_col(fill = "#365F91", width = 0.75) +
+  tidytext::scale_y_reordered() +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  facet_wrap(~ type, ncol = 1, scales = "free_y") +
+  labs(
+    title = "Most Frequent Bigrams and Trigrams",
+    x = "Occurrences", y = NULL,
+    caption = paste(
+    "Top 15 each; minimum 5 occurrences. Stop words retained; phrases are adjacent words in the original post.",
+    "Phrases containing numbers, symbols, or punctuation are excluded.",
+    sep = "\n"
+    )
+  ) +
+  plot_theme
+
+ngram_plot2 <- bind_rows(
+  quadgram_counts |> slice_head(n = 15) |> mutate(type = "Quadgrams"),
+  pentagram_counts |> slice_head(n = 15) |> mutate(type = "Pentagrams")
+) |>
+  mutate(type = factor(type, levels = c("Quadgrams", "Pentagrams"))) |>
+  ggplot(aes(
+    x = occurrences,
+    y = tidytext::reorder_within(ngram, occurrences, type)
+  )) +
+  geom_col(fill = "#365F91", width = 0.75) +
+  tidytext::scale_y_reordered() +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  facet_wrap(~ type, ncol = 1, scales = "free_y") +
+  labs(
+    title = "Most Frequent Quadgrams and Pentagrams",
+    x = "Occurrences", y = NULL,
+    caption = paste(
+    "Top 15 each; minimum 5 occurrences. Stop words retained; phrases are adjacent words in the original post.",
+    "Phrases containing numbers, symbols, or punctuation are excluded.",
+    sep = "\n"
+    )
+  ) +
+  plot_theme
+
+words_plot
+tfidf_plot
+ngram_plot
+ngram_plot2
+```
+
+The four charts display in the document, and the next chunk saves them. Check that each caption matches the filtering you used.
+
+
+Save each chart as a PNG at high resolution into output/wording_patterns.
+```{r}
+#| label: saving-figures
+
+dir.create("output/wording_patterns", recursive = TRUE, showWarnings = FALSE)
+
+ggsave("output/wording_patterns/top_words.png", words_plot, width = 7, height = 5.5, dpi = 600, bg = "white")
+ggsave("output/wording_patterns/top_tfidf_terms.png", tfidf_plot, width = 7, height = 5.5, dpi = 600, bg = "white")
+ggsave("output/wording_patterns/top_ngrams.png", ngram_plot, width = 7, height = 7, dpi = 600, bg = "white")
+ggsave("output/wording_patterns/top_ngrams2.png", ngram_plot2, width = 8, height = 7, dpi = 600, bg = "white")
+```
+The saved files are the versions used in the paper's figures.
+
+## RQ 1.4-1.5
+
+Normalize each post's text for name matching: straighten curly apostrophes, remove possessive endings such as "'s," and apply the shared normalizing function. A helper then splits each post into one- to five-word sequences so names of different lengths can be matched.
+
+```{r}
+#| label: entity-text-prep
+normalize_post_text <- function(x) {
+  x |>
+    str_replace_all("[‘’]", "'") |>
+    str_replace_all("'s\\b", "") |>
+    normalize_entity_text()
+}
+
+entity_posts <- rapoport_regular_source |>
+  transmute(post_uri, season, entity_text = normalize_post_text(text_clean))
+
+make_ngram_table <- function(texts, ids, n_values) {
+  toks <- tokens(setNames(texts, ids), what = "fastestword")
+
+  map_dfr(n_values, \(n) {
+    grams <- as.list(tokens_ngrams(toks, n = n, concatenator = " "))
+    tibble(
+      post_uri = rep(names(grams), lengths(grams)),
+      match_name = unlist(grams, use.names = FALSE)
+    )
+  })
+}
+```
+
+The helper and the normalized post table are used by both the team and player matching below.
+
+### Team Matching
+
+Build the team dictionary from full names, nicknames, and city names, plus the aliases "niners," "bucs," "pats," and "jags." "New York" and "Los Angeles" are excluded because each belongs to two teams. Match one- to three-word sequences against the dictionary and keep each team once per post.
+
+```{r}
+#| label: match-teams
+stopifnot(
+  nrow(team_reference_raw) == 32,
+  all(c("team_abbr", "team_name", "team_nick", "team_conf", "team_division")
+      %in% names(team_reference_raw))
+)
+
+team_aliases <- tibble(
+  team_abbr = c("SF", "TB", "NE", "JAX"),
+  variant = c("niners", "bucs", "pats", "jags")
+)
+
+team_name_dictionary <- team_reference_raw |>
+  transmute(
+    team_abbr, team_conf, team_division,
+    full = team_name,
+    nickname = team_nick,
+    city = str_squish(str_remove(team_name, fixed(team_nick)))
+  ) |>
+  pivot_longer(c(full, nickname, city), names_to = "name_source", values_to = "variant") |>
+  bind_rows(
+    team_aliases |>
+      left_join(
+        team_reference_raw |> select(team_abbr, team_conf, team_division),
+        by = "team_abbr"
+      ) |>
+      mutate(name_source = "alias")
+  ) |>
+  mutate(match_name = normalize_entity_text(variant)) |>
+  filter(!(name_source == "city" & match_name %in% c("new york", "los angeles"))) |>
+  distinct(team_abbr, team_conf, team_division, match_name)
+
+stopifnot(!anyDuplicated(team_name_dictionary$match_name))
+
+team_ngrams <- make_ngram_table(
+  entity_posts$entity_text, entity_posts$post_uri, 1:3
+)
+
+team_mentions <- team_ngrams |>
+  inner_join(team_name_dictionary, by = "match_name") |>
+  distinct(post_uri, team_abbr, team_conf, team_division)
+
+tibble(
+  posts = nrow(entity_posts),
+  posts_with_team = n_distinct(team_mentions$post_uri)
+)
+```
+
+1,240 of 1,686 posts (73.5%) named at least one team. The check that no name appears twice in the dictionary guards against one phrase matching two teams.
+
+Count how many posts named each team and show the table, with teams that were never named listed at zero.
+
+```{r}
+#| label: team-count-table
+team_counts_table <- team_reference_raw |>
+  select(team_abbr, team_nick, team_division) |>
+  left_join(
+    team_mentions |> count(team_abbr, name = "posts"),
+    by = "team_abbr"
+  ) |>
+  mutate(posts = replace_na(posts, 0L)) |>
+  arrange(desc(posts), team_nick) |>
+  transmute(
+    Team = team_nick,
+    Division = team_division,
+    Posts = posts
+  )
+
+knitr::kable(team_counts_table)
+```
+
+The 49ers (106 posts), Giants (78), and Commanders (71) lead this table, which answers RQ1.4.
+
+
+Count posts by division. A post that names teams from several divisions counts once in each.
+
+```{r}
+#| label: division-count-table
+division_counts_table <- team_reference_raw |>
+  distinct(team_division) |>
+  left_join(
+    team_mentions |>
+      distinct(post_uri, team_division) |>
+      count(team_division, name = "posts"),
+    by = "team_division"
+  ) |>
+  mutate(posts = replace_na(posts, 0L)) |>
+  arrange(desc(posts)) |>
+  transmute(
+    Division = team_division,
+    Posts = posts
+  )
+
+knitr::kable(division_counts_table)
+```
+
+The NFC East was named most often (265 posts). Because of the overlap rule, division counts add up to more than the number of posts that name a team.
+
+
+Repeat the same count for the two conferences, again counting a post once per conference.
+
+```{r}
+#| label: conference-count-table
+conference_counts_table <- team_reference_raw |>
+  distinct(team_conf) |>
+  left_join(
+    team_mentions |>
+      distinct(post_uri, team_conf) |>
+      count(team_conf, name = "posts"),
+    by = "team_conf"
+  ) |>
+  mutate(posts = replace_na(posts, 0L)) |>
+  arrange(desc(posts)) |>
+  transmute(
+    Conference = team_conf,
+    Posts = posts
+  )
+
+knitr::kable(conference_counts_table)
+```
+
+The NFC was named in 720 posts and the AFC in 656. The two overlap, so they sum to more than 1,240.
+
+Chart the posts naming each team (colored by conference), each division, and each conference, then save the three figures.
+
+```{r}
+#| label: team-mention-figures
+dir.create("output/wording_patterns", recursive = TRUE, showWarnings = FALSE)
+
+team_plot <- team_mentions |>
+  count(team_abbr, team_conf, name = "posts") |>
+  left_join(team_reference_raw |> select(team_abbr, team_nick), by = "team_abbr") |>
+  ggplot(aes(x = posts, y = reorder(team_nick, posts), fill = team_conf)) +
+  geom_col(width = 0.75) +
+  scale_fill_manual(values = c(AFC = "#365F91", NFC = "#D9822B"), name = NULL) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(
+    title = "Posts Mentioning Each NFL Team",
+    x = "Posts naming the team",
+    y = NULL,
+    caption = "Full name, nickname, or unambiguous city; a post counts once per team."
+  ) +
+  plot_theme +
+  theme(legend.position = "bottom")
+
+division_plot <- team_mentions |>
+  distinct(post_uri, team_division) |>
+  count(team_division, name = "posts") |>
+  ggplot(aes(x = posts, y = reorder(team_division, posts))) +
+  geom_col(fill = "#365F91", width = 0.7) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(
+    title = "Posts Mentioning Each Division",
+    x = "Posts naming at least one team in the division",
+    y = NULL
+  ) +
+  plot_theme
+
+conference_plot <- team_mentions |>
+  distinct(post_uri, team_conf) |>
+  count(team_conf, name = "posts") |>
+  ggplot(aes(x = posts, y = reorder(team_conf, posts))) +
+  geom_col(fill = "#365F91", width = 0.7) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(
+    title = "Posts Mentioning Each Conference",
+    x = "Posts naming at least one team in the conference",
+    y = NULL
+  ) +
+  plot_theme
+
+team_plot
+division_plot
+conference_plot
+
+ggsave("output/wording_patterns/team_mentions.png", team_plot,
+       width = 7, height = 8, dpi = 600, bg = "white")
+ggsave("output/wording_patterns/division_mentions.png", division_plot,
+       width = 7, height = 5, dpi = 600, bg = "white")
+ggsave("output/wording_patterns/conference_mentions.png", conference_plot,
+       width = 7, height = 5, dpi = 600, bg = "white")
+```
+
+The figures show the same counts as the tables.
+
+### Player Matching
+
+Match two- to five-word sequences against nflreadr player names, keeping only players on the roster for the post's season. When one name matches more than one rostered player, the name is treated as ambiguous and excluded instead of guessed.
+
+```{r}
+#| label: match-players
+player_ngrams <- make_ngram_table(
+  entity_posts$entity_text, entity_posts$post_uri, 2:5
+)
+
+player_season_roster <- study_rosters_raw |>
+  filter(!is.na(gsis_id), str_trim(gsis_id) != "") |>
+  count(season, gsis_id, position, name = "weeks_listed") |>
+  group_by(season, gsis_id) |>
+  slice_max(weeks_listed, n = 1, with_ties = FALSE) |>
+  ungroup() |>
+  rename(roster_position = position)
+
+player_candidate_matches <- player_ngrams |>
+  inner_join(
+    study_player_candidates |> distinct(match_name, gsis_id, player_name),
+    by = "match_name",
+    relationship = "many-to-many"
+  ) |>
+  inner_join(entity_posts |> select(post_uri, season), by = "post_uri") |>
+  inner_join(player_season_roster, by = c("season", "gsis_id")) |>
+  distinct(post_uri, match_name, gsis_id, player_name, roster_position)
+
+ambiguous_matches <- player_candidate_matches |>
+  group_by(post_uri, match_name) |>
+  filter(n_distinct(gsis_id) > 1) |>
+  ungroup()
+
+player_mentions <- player_candidate_matches |>
+  anti_join(
+    ambiguous_matches |> distinct(post_uri, match_name),
+    by = c("post_uri", "match_name")
+  ) |>
+  distinct(post_uri, gsis_id, player_name, roster_position)
+
+tibble(
+  posts = nrow(entity_posts),
+  posts_with_player = n_distinct(player_mentions$post_uri),
+  players_found = n_distinct(player_mentions$gsis_id),
+  posts_with_ambiguous_name = n_distinct(ambiguous_matches$post_uri)
+)
+```
+
+1,251 of 1,686 posts (74.2%) named an identifiable player, covering 683 distinct players. Fifteen posts contained an ambiguous name.
+
+Count posts for each player and show the top 20 with their positions.
+
+```{r}
+#| label: player-count-table
+player_counts_table <- player_mentions |>
+  count(gsis_id, player_name, roster_position, name = "posts") |>
+  arrange(desc(posts), player_name) |>
+  transmute(
+    Player = player_name,
+    Position = roster_position,
+    Posts = posts
+  )
+
+knitr::kable(player_counts_table |> slice_head(n = 20))
+```
+
+Brock Purdy (31), Lamar Jackson (27), and Jayden Daniels (21) lead the list, and 16 of the top 20 are quarterbacks, which answers RQ1.5.
+
+Chart the 20 most-named players, labelled with their positions, and save the figure.
+
+```{r}
+#| label: player-mention-figure
+dir.create("output/wording_patterns", recursive = TRUE, showWarnings = FALSE)
+
+player_plot <- player_mentions |>
+  count(player_name, roster_position, name = "posts") |>
+  arrange(desc(posts)) |>
+  slice_head(n = 20) |>
+  mutate(label = str_c(player_name, " (", roster_position, ")")) |>
+  ggplot(aes(x = posts, y = reorder(label, posts))) +
+  geom_col(fill = "#365F91", width = 0.75) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(
+    title = "Most Frequently Named Players",
+    x = "Posts naming the player",
+    y = NULL,
+    caption = paste(
+      "Full-name matches against nflreadr rosters for the post's season.",
+      "Ambiguous names excluded; surname-only mentions not counted.",
+      sep = "\n"
+    )
+  ) +
+  plot_theme
+
+player_plot
+
+ggsave("output/wording_patterns/top_players.png", player_plot,
+       width = 7, height = 7.5, dpi = 600, bg = "white")
+```
+
+The caption states that names are full-name matches only, so surname-only mentions are not counted and player totals are conservative.
+
+
+List each ambiguous name with the number of posts it affected and the players it could refer to.
+
+```{r}
+#| label: review-ambiguous-players
+ambiguous_matches |>
+  group_by(match_name) |>
+  summarise(
+    posts = n_distinct(post_uri),
+    candidates = str_c(
+      unique(str_c(player_name, " [", roster_position, "]")),
+      collapse = "; "
+    ),
+    .groups = "drop"
+  ) |>
+  arrange(desc(posts)) |>
+  print(n = 30, width = Inf)
+```
+
+Seven names account for the 15 posts. Reviewing them shows why they were excluded, for example two different players sharing a name.
+
+## RQ 2
+
+### Dictionary set up and post level flags
+
+Define the availability, workload, and role-change dictionaries by hand, using wildcard patterns for word families. Match them against tokens that keep stop words, and flag each post for each category.
+
+```{r}
+#| label: rq2-category-dictionary
+category_terms <- list(
+   availability = c(
+    "questionable", "doubtful", "ruled out", "out for", "will not play", "won't play", "will play", "expected to play", "miss*", "sidelined", "inactive*", "unavailable", "injury", "injuries", "injured",
+    "injured reserve", "ir", "did not practice", "dnp", "practiced", "practicing", "at practice", "full practice", "limited", "full participant", "game time decision", "day to day", "week to week", "expected to return", "return*", "cleared", "activated", "suspended", "suspension", "surgery", "acl", "torn", "fracture*", "concussion", "knee", "ankle", "hamstring", "achilles", "further evaluation", "being evaluated", "shut down", "good to go", "is a go", "officially out", "out today", "broken", "officially back", "practice window", "limitation*"
+  ),
+  workload = c(
+    "snap*", "carries", "carry", "touches", "usage", "workload", "reps", "routes", "volume", "bell cow", "committee", "split*", "load management", "rush attempts", "rushing attempts", "pitch count", "rest players", "resting"
+  ),
+  role_change = c(
+    "start", "starts", "started", "starting", "starter", "backup*", "bench*", "promot*", "demot*", "depth chart", "lead back", "primary back", "qb1", "rb1", "wr1", "te1", "first string", "second string", "third string", "take over", "takes over", "taking over", "took over", "replac*", "role*", "moved to", "move to", "moves to", "elevated", "healthy scratch"
+  )
+)
+
+term_table <- tibble(
+  category = rep(names(category_terms), lengths(category_terms)),
+  term = unlist(category_terms, use.names = FALSE)
+)
+stopifnot(!anyDuplicated(term_table$term))
+
+category_dictionary <- dictionary(category_terms)
+
+rq2_tokens <- tokens(
+  rq1_corpus,
+  split_hyphens = TRUE,
+  remove_punct = TRUE,
+  remove_symbols = TRUE,
+  remove_url = TRUE
+) |>
+  tokens_tolower()
+
+rq2_dfm <- tokens_lookup(
+  rq2_tokens, category_dictionary,
+  valuetype = "glob", exclusive = TRUE
+) |>
+  dfm() |>
+  dfm_match(names(category_terms))
+
+category_flags <- convert(rq2_dfm, to = "data.frame") |>
+  as_tibble() |>
+  transmute(
+    post_uri = doc_id,
+    availability = availability > 0,
+    workload = workload > 0,
+    role_change = role_change > 0
+  )
+
+stopifnot(
+  nrow(category_flags) == nrow(rapoport_regular_source),
+  !anyNA(category_flags)
+)
+```
+
+Each post now has three true/false flags, which are the basis for everything that follows. The checks confirm there is one row per post and no missing values.
+
+### RQ 2.1-2.3
+
+Count the posts with at least one match in each category and chart them as counts and percentages of all eligible posts.
+
+```{r}
+#| label: rq2-category-figure
+dir.create("output/category_language", recursive = TRUE, showWarnings = FALSE)
+
+category_summary <- category_flags |>
+  pivot_longer(-post_uri, names_to = "category", values_to = "hit") |>
+  group_by(category) |>
+  summarise(posts = sum(hit), pct = mean(hit) * 100, .groups = "drop") |>
+  mutate(
+    category = recode(category,
+      availability = "Availability",
+      workload = "Workload",
+      role_change = "Role change"
+    ),
+    label = sprintf("%d (%.1f%%)", posts, pct)
+  )
+
+category_plot <- category_summary |>
+  ggplot(aes(x = pct, y = reorder(category, pct))) +
+  geom_col(fill = "#365F91", width = 0.65) +
+  geom_text(aes(label = label), hjust = -0.1, size = 3.5) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.25))) +
+  labs(
+    title = "Posts with Category-Related Language",
+    x = "Percent of eligible posts with at least one dictionary match",
+    y = NULL,
+    caption = "Dictionary matches indicate category-related language, not confirmed outcomes."
+  ) +
+  plot_theme
+
+category_plot
+
+ggsave("output/category_language/category_percentages.png", category_plot,
+       width = 7, height = 4, dpi = 600, bg = "white")
+```
+
+Availability appeared in 854 posts (50.7%), role change in 187 (11.1%), and workload in 19 (1.1%).
+
+### RQ 2.4
+
+Place each post in exactly one combination of the three categories, including "no category match," and chart the combinations.
+
+```{r}
+#| label: rq2-combination-figure
+combo_data <- category_flags |>
+  mutate(
+    combination = pmap_chr(
+      list(availability, workload, role_change),
+      \(a, w, r) {
+        x <- c("Availability"[a], "Workload"[w], "Role change"[r])
+        if (length(x) == 0) "No category match" else str_c(x, collapse = " + ")
+      }
+    )
+  ) |>
+  count(combination, name = "posts") |>
+  mutate(
+    pct = posts / sum(posts) * 100,
+    label = sprintf("%d (%.1f%%)", posts, pct)
+  )
+
+combination_plot <- combo_data |>
+  ggplot(aes(x = pct, y = reorder(combination, pct))) +
+  geom_col(fill = "#365F91", width = 0.7) +
+  geom_text(aes(label = label), hjust = -0.1, size = 3.5) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.3))) +
+  labs(
+    title = "Combinations of Category-Related Language",
+    x = "Percent of eligible posts",
+    y = NULL,
+    caption = "Each post appears in exactly one combination; categories are post-level matches."
+  ) +
+  plot_theme
+
+combination_plot
+
+ggsave("output/category_language/category_combinations.png", combination_plot,
+       width = 7, height = 5, dpi = 600, bg = "white")
+```
+
+Availability alone (761) and no match (726) were the largest groups. Availability with role change was the most common pairing (83).
+
+## Term count under each category
+
+Count the posts containing each individual dictionary term and chart the top 10 terms in each category.
+
+```{r}
+#| label: rq2-term-counts
+term_dictionary <- dictionary(setNames(as.list(term_table$term), term_table$term))
+
+term_dfm <- tokens_lookup(
+  rq2_tokens, term_dictionary, valuetype = "glob", exclusive = TRUE
+) |>
+  dfm()
+
+term_counts <- tibble(
+  term = featnames(term_dfm),
+  matches = as.numeric(colSums(term_dfm)),
+  posts = as.numeric(docfreq(term_dfm))
+) |>
+  left_join(term_table, by = "term")
+
+term_plot <- term_counts |>
+  group_by(category) |>
+  slice_max(posts, n = 10, with_ties = FALSE) |>
+  ungroup() |>
+  mutate(category = recode(category,
+    availability = "Availability", workload = "Workload", role_change = "Role change")) |>
+  ggplot(aes(x = posts, y = tidytext::reorder_within(term, posts, category))) +
+  geom_col(fill = "#365F91", width = 0.75) +
+  tidytext::scale_y_reordered() +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  facet_wrap(~ category, ncol = 1, scales = "free_y") +
+  labs(
+    title = "Dictionary Terms Driving Each Category",
+    x = "Posts containing the term", y = NULL,
+    caption = "Top 10 matched terms per category."
+  ) +
+  plot_theme
+
+term_plot
+
+ggsave("output/category_language/category_term_count.png", term_plot,
+       width = 7.5, height = 7.5, dpi = 600, bg = "white")
+```
+
+"injury" leads availability, "start" and "starting" lead role change, and workload rests on only a few terms. This shows which words drive each category's share.
+
+## RQ 3
+
+### RQ 3.1 Positions
+
+Take the posts that name a quarterback, running back, wide receiver, or tight end, and compute each category's percentage within each position. A post naming several positions counts once for each.
+
+```{r}
+#| label: rq3-position-comparison
+key_positions <- c("QB", "RB", "WR", "TE")
+
+position_posts <- player_mentions |>
+  filter(roster_position %in% key_positions) |>
+  distinct(post_uri, roster_position) |>
+  left_join(category_flags, by = "post_uri")
+
+position_n <- position_posts |>
+  count(roster_position, name = "n") |>
+  mutate(
+    position_label = factor(
+      str_c(roster_position, "\n(n = ", n, ")"),
+      levels = str_c(key_positions, "\n(n = ", n[match(key_positions, roster_position)], ")")
+    )
+  )
+
+position_summary <- position_posts |>
+  pivot_longer(
+    c(availability, workload, role_change),
+    names_to = "category", values_to = "hit"
+  ) |>
+  group_by(roster_position, category) |>
+  summarise(pct = mean(hit) * 100, .groups = "drop") |>
+  left_join(position_n, by = "roster_position") |>
+  mutate(category = recode(category,
+    availability = "Availability",
+    workload = "Workload",
+    role_change = "Role change"
+  ))
+
+position_plot <- position_summary |>
+  ggplot(aes(x = position_label, y = pct)) +
+  geom_col(fill = "#365F91", width = 0.65) +
+  geom_text(aes(label = sprintf("%.1f%%", pct)), vjust = -0.4, size = 3.2) +
+  facet_wrap(~ category, nrow = 1, scales = "free_y") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(
+    title = "Category-Related Language by Position",
+    x = NULL,
+    y = "Percent of posts naming the position",
+    caption = paste(
+      "A post naming players at several positions counts once per position.",
+      "Position from the roster for the post's season. Category matches are post-level.",
+      sep = "\n"
+    )
+  ) +
+  plot_theme +
+  theme(
+    panel.grid.major.y = element_line(color = "grey90"),
+    panel.grid.major.x = element_blank(),
+    axis.text.x = element_text(size = 8)
+  )
+
+position_plot
+
+dir.create("output/position_week", recursive = TRUE, showWarnings = FALSE)
+ggsave("output/position_week/category_by_position.png", position_plot,
+       width = 12, height = 10, dpi = 600, bg = "white")
+
+tibble(
+  eligible_posts = nrow(category_flags),
+  posts_naming_key_position = n_distinct(position_posts$post_uri)
+)
+```
+
+Quarterback posts had the lowest availability share (56.2%) and the highest role-change share (25.3%). The sample sizes (438, 173, 309, and 89 posts) are printed under each position.
+
+### RQ 3.2 Week
+
+Compute each category's share of posts for every season and week, and chart the weekly lines by season.
+
+```{r}
+#| label: rq3-week-comparison
+week_summary <- rapoport_regular_source |>
+  select(post_uri, season, week) |>
+  left_join(category_flags, by = "post_uri") |>
+  group_by(season, week) |>
+  summarise(
+    n = n(),
+    across(c(availability, workload, role_change), mean),
+    .groups = "drop"
+  ) |>
+  pivot_longer(
+    c(availability, workload, role_change),
+    names_to = "category", values_to = "share"
+  ) |>
+  mutate(category = recode(category,
+    availability = "Availability",
+    workload = "Workload",
+    role_change = "Role change"
+  ))
+
+week_plot <- week_summary |>
+  ggplot(aes(x = week, y = share * 100, color = category, group = category)) +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 1.8) +
+  facet_wrap(~ season, ncol = 1) +
+  scale_x_continuous(breaks = 1:18, limits = c(0.5, 18.5)) +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.08))) +
+  scale_color_manual(
+    values = c(Availability = "#365F91", `Role change` = "#D9822B", Workload = "#6B8E23"),
+    name = NULL
+  ) +
+  labs(
+    title = "Category-Related Language by NFL Week",
+    x = "NFL regular-season week",
+    y = "Percent of posts that week",
+    caption = paste(
+      "Tuesday–Monday windows, Eastern Time.",
+      sep = "\n"
+    )
+  ) +
+  plot_theme +
+  theme(
+    legend.position = "bottom",
+    panel.grid.major.y = element_line(color = "grey90")
+  )
+
+week_plot
+
+ggsave("output/position_week/category_by_week.png", week_plot,
+       width = 7, height = 8, dpi = 600, bg = "white")
+```
+
+Availability led in nearly every week. Weekly counts are small, so single-week movements should be read cautiously, and the 2026 series ends partway through week 7
+

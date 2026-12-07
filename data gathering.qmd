@@ -1,0 +1,466 @@
+---
+title: "NFL Player-News Data Collection"
+author: "Matthew Park"
+format: html
+execute:
+  echo: true
+---
+
+## Overview
+
+This document collects a snapshot of Ian Rapoport’s Bluesky posts for an NFL player-news study. The workflow inspects the source profile, tests feed retrieval, collects multiple pages of posts, and preserves the retrieved data.
+
+It then isolates original, nonreply posts, standardizes their text, audits the resulting corpus, and prepares a small sample for manual review. The collected posts are a source corpus, not a finalized dataset of study-relevant player news.
+
+
+## Setup
+
+Load the packages used for data manipulation, HTTP requests, and JSON response parsing.
+
+```{r}
+#| label: setup
+
+library(tidyverse)
+library(httr)
+library(jsonlite)
+```
+
+## Define authenticated access helpers
+
+Define helper functions for creating an authenticated session and retrieving profile and feed information. These functions establish an initial approach to accessing Bluesky data; the collection workflow below instead uses the public API helper.
+
+```{r}
+#| label: define-authenticated-bluesky-helpers
+# Create function to authenticate to BlueSky and Receive a BlueSky AT token
+get_bluesky_token <- function(handle, password) {
+    response <- POST(
+        "https://bsky.social/xrpc/com.atproto.server.createSession",
+        body = list(
+            identifier = handle,
+            password = password),
+        encode = "json")
+    token <- fromJSON(rawToChar(response$content))$accessJwt
+    return(token)}
+
+# Create functions to allow us to retreive data from BlueSky
+# Function to get profile data
+get_profile <- function(token, handle) {
+    response <- GET(
+        paste0("https://bsky.social/xrpc/app.bsky.actor.getProfile?actor=", handle),
+        add_headers(Authorization = paste("Bearer", token))
+        )
+
+    profile_data <- fromJSON(rawToChar(response$content))
+# Create tibble with profile information
+    profile_tibble <- tibble(
+        handle = profile_data$handle,
+        display_name = profile_data$displayName,
+        description = profile_data$description,
+        followers_count = profile_data$followersCount,
+        follows_count = profile_data$followsCount,
+        posts_count = profile_data$postsCount,
+        created_at = profile_data$createdAt,
+        indexed_at = profile_data$indexedAt)
+    return(profile_tibble)
+}
+
+# Function to get posts
+get_posts <- function(token, handle, limit = 10) {
+    response <- GET(
+        paste0("https://bsky.social/xrpc/app.bsky.feed.getAuthorFeed?actor=", handle),
+        add_headers(Authorization = paste("Bearer", token)))
+    posts_data <- fromJSON(rawToChar(response$content))$feed
+
+# Create tibble with posts information
+    posts_tibble <- tibble(
+        text = posts_data$post$record$text,
+        created_at = posts_data$post$record$createdAt,
+        like_count = posts_data$post$likeCount,
+        repost_count = posts_data$post$repostCount,
+        reply_count = posts_data$post$replyCount) %>%
+            head(limit)
+    return(posts_tibble)
+}
+```
+
+## Define the public API request function
+
+Create a reusable function that sends a request to the public API, applies a 30-second timeout, and checks for unsuccessful HTTP responses. Parse successful JSON responses into nested lists for later extraction.
+
+```{r}
+#| label: define-public-api-helper
+get_bluesky_data <- function(endpoint, query) {
+  response <- GET(
+    paste0("https://public.api.bsky.app/xrpc/", endpoint),
+    query = query,
+    timeout(30)
+  )
+
+  stop_for_status(response)
+
+  fromJSON(
+    content(response, as = "text", encoding = "UTF-8"),
+    simplifyVector = FALSE
+  )
+}
+```
+
+## Inspect the source profile
+
+Set the target account to `rapsheet.bsky.social` and retrieve its profile information. Preserve the account handle, decentralized identifier (DID), display name, description, and available profile counts.
+
+The DID provides the account identifier used later to retain posts authored by the target account.
+
+```{r}
+#| label: inspect-rapoport-profile
+target_handle <- "rapsheet.bsky.social"
+
+profile <- get_bluesky_data(
+  endpoint = "app.bsky.actor.getProfile",
+  query = list(actor = target_handle)
+)
+
+profile_data <- tibble(
+  handle = profile$handle,
+  did = profile$did,
+  display_name = profile$displayName %||% NA_character_,
+  description = profile$description %||% NA_character_,
+  followers_count = profile$followersCount %||% NA_integer_,
+  posts_count = profile$postsCount %||% NA_integer_
+)
+
+profile_data
+```
+
+## Test feed retrieval
+
+Request a small feed sample using the `posts_no_replies` filter. Inspect the response before expanding collection to multiple pages.
+
+```{r}
+#| label: test-author-feed-request
+pilot_response <- get_bluesky_data(
+  endpoint = "app.bsky.feed.getAuthorFeed",
+  query = list(
+    actor = target_handle,
+    limit = 10,
+    filter = "posts_no_replies"
+  )
+)
+
+pilot_response
+```
+
+### Convert feed responses into tabular records
+
+Define a function that extracts post identifiers, author information, text, timestamps, engagement counts, and repost/reply indicators from each feed item. Record a UTC collection timestamp to distinguish retrieval time from publication time.
+
+Apply the function to the pilot response and inspect selected fields.
+
+```{r}
+#| label: define-and-test-feed
+feed_to_tibble <- function(feed, source_handle) {
+  map_dfr(feed, function(item) {
+    post <- item$post
+
+    tibble(
+      source_handle = source_handle,
+      author_handle = post$author$handle,
+      author_did = post$author$did,
+      post_uri = post$uri,
+      text = post$record$text %||% NA_character_,
+      created_at = post$record$createdAt %||% NA_character_,
+      indexed_at = post$indexedAt %||% NA_character_,
+      like_count = post$likeCount %||% NA_integer_,
+      repost_count = post$repostCount %||% NA_integer_,
+      reply_count = post$replyCount %||% NA_integer_,
+      is_repost = !is.null(item$reason),
+      is_reply = !is.null(post$record$reply),
+      collected_at = format(
+        Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"
+      )
+    )
+  })
+}
+
+pilot_posts <- feed_to_tibble(
+  pilot_response$feed,
+  target_handle
+)
+
+pilot_posts |>
+  select(author_handle, text, created_at, is_repost)
+
+```
+
+
+## Define paginated feed collection
+
+Create a collection function that requests up to 100 feed items per page and uses the returned cursor to request subsequent pages. Stop when the requested page limit is reached, the feed is empty, or the cursor is missing or unchanged.
+
+Pause for one second between continuing requests and combine the retrieved pages into a single table.
+
+```{r}
+#| label: feed-collector
+collect_author_feed <- function(actor, max_pages = 5) {
+  pages <- list()
+  cursor <- NULL
+
+  for (page in seq_len(max_pages)) {
+    query <- list(
+      actor = actor,
+      limit = 100,
+      filter = "posts_no_replies"
+    )
+
+    if (!is.null(cursor)) {
+      query$cursor <- cursor
+    }
+
+    result <- get_bluesky_data(
+      endpoint = "app.bsky.feed.getAuthorFeed",
+      query = query
+    )
+
+    if (length(result$feed) == 0) {
+      break
+    }
+
+    pages[[page]] <- feed_to_tibble(result$feed, actor)
+
+    next_cursor <- result$cursor
+
+    if (
+      is.null(next_cursor) ||
+      identical(next_cursor, cursor)
+    ) {
+      break
+    }
+
+    cursor <- next_cursor
+    Sys.sleep(1)
+  }
+
+  bind_rows(pages)
+}
+
+
+```
+
+### Collect the source snapshot
+
+Run the collector for the target account with a maximum of 50 pages. Report the number of retrieved rows before filtering or deduplication.
+
+The page limit bounds the collection attempt; the resulting snapshot is not assumed to contain the account's complete posting history.
+
+```{r}
+#| label: collect-feed-snapshot
+raw_posts <- collect_author_feed(
+  actor = target_handle,
+  max_pages = 50
+)
+
+nrow(raw_posts)
+```
+
+
+## Preserve raw collection outputs
+
+Create the raw-data directory and save dated copies of the retrieved feed and source profile. Preserve these outputs before applying analytical filters so the source snapshot remains available for inspection and reprocessing.
+
+```{r}
+#| label: save-raw-feed-and-profile
+dir.create(
+  "data/raw",
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+collection_date <- Sys.Date()
+
+write_csv(
+  raw_posts,
+  paste0(
+    "data/raw/",
+    target_handle,
+    "_",
+    collection_date,
+    "_posts.csv"
+  )
+)
+
+write_csv(
+  profile_data,
+  paste0(
+    "data/raw/",
+    target_handle,
+    "_",
+    collection_date,
+    "_profile.csv"
+  )
+)
+```
+
+## Retain original, nonreply posts
+
+Keep records authored by the target account, exclude feed items flagged as reposts or replies, and remove records with missing or blank text. Deduplicate the retained records by post URI and parse publication timestamps in UTC.
+
+Summarize the retained post count, missing timestamps, and average whitespace-delimited word count.
+
+```{r}
+#| label: filter-original-posts
+original_posts <- raw_posts |>
+  filter(
+    author_did == profile$did,
+    !is_repost,
+    !is_reply,
+    !is.na(text),
+    str_trim(text) != ""
+  ) |>
+  distinct(post_uri, .keep_all = TRUE) |>
+  mutate(
+    created_at = lubridate::ymd_hms(
+      created_at,
+      quiet = TRUE,
+      tz = "UTC"
+    )
+  )
+
+original_posts |>
+  summarise(
+    total_posts = n(),
+    missing_dates = sum(is.na(created_at)),
+    avg_words = mean(str_count(text, "\\S+"))
+  )
+```
+
+### Inspect the retained publication span
+
+Report the earliest and latest valid publication timestamps among the retained posts. These dates describe the observed coverage of this snapshot rather than a predefined study period.
+
+```{r}
+#| label: inspect-original-post-date-coverage
+original_posts |>
+  summarise(
+    earliest_post = min(created_at, na.rm = TRUE),
+    latest_post = max(created_at, na.rm = TRUE)
+  )
+```
+
+### Preserve the original-post corpus
+
+Store the retained posts under a source-specific object name. Maintain the existing `nfl_player_news_posts` alias for compatibility with subsequent work.
+
+Neither object has yet been screened for substantive player-news relevance.
+
+```{r}
+#| label: preserve-original-posts
+
+rapoport_original_posts <- original_posts
+
+nfl_player_news_posts <- rapoport_original_posts
+```
+
+## Prepare text for analysis
+
+Replace nonbreaking spaces and standardize whitespace while retaining the original text. Calculate a whitespace-delimited word count and flag text containing an HTTP, HTTPS, or `www.` URL pattern.
+
+These variables support corpus description and later review; they do not determine study eligibility.
+
+```{r}
+#| label: prepare-rapoport-text
+
+rapoport_clean <- rapoport_original_posts |>
+  mutate(
+    text_clean = text |>
+      str_replace_all("\u00A0", " ") |>
+      str_squish(),
+
+    word_count = str_count(text_clean, "\\S+"),
+
+    has_url = str_detect(
+      text_clean,
+      regex("https?://|www\\.", ignore_case = TRUE)
+    )
+  )
+```
+
+### Audit the prepared source corpus
+
+Check the retained dataset for missing dates, blank text, and duplicate post URIs. Summarize the median, shortest, and longest word counts, then report the valid publication-date range.
+
+These checks document the condition and observed coverage of the prepared source corpus.
+
+```{r}
+#| label: summarize-clean
+
+rapoport_clean |>
+  summarise(
+    total_posts = n(),
+    missing_dates = sum(is.na(created_at)),
+    blank_text = sum(
+      is.na(text_clean) | text_clean == ""
+    ),
+    duplicate_post_uris = sum(duplicated(post_uri)),
+    median_words = median(word_count, na.rm = TRUE),
+    shortest_post_words = min(word_count, na.rm = TRUE),
+    longest_post_words = max(word_count, na.rm = TRUE)
+  ) |>
+  print(width = Inf)
+
+rapoport_clean |>
+  filter(!is.na(created_at)) |>
+  summarise(
+    earliest_post = min(created_at),
+    latest_post = max(created_at)
+  )
+```
+
+## Prepare an exploratory review sample
+
+Use a fixed random seed to sample up to 30 posts from the prepared corpus, then arrange them chronologically. Add empty review fields for study relevance, availability, workload, role changes, and reviewer notes.
+
+Display the sampled text for initial inspection. The review fields remain unassigned until manual coding is completed.
+
+```{r}
+#| label: review-rapoport-sample
+
+set.seed(724)
+
+rapoport_review_sample <- rapoport_clean |>
+  slice_sample(n = min(30L, nrow(rapoport_clean))) |>
+  arrange(created_at) |>
+  select(
+    post_uri,
+    created_at,
+    text_clean
+  ) |>
+  mutate(
+    relevant_to_study = NA_character_,
+    availability = NA_character_,
+    workload = NA_character_,
+    role_change = NA_character_,
+    review_notes = NA_character_
+  )
+
+rapoport_review_sample |>
+  select(created_at, text_clean) |>
+  print(n = 30, width = Inf)
+```
+
+### Export the source corpus for analysis
+
+Save the retained original-post corpus under the filename expected by the analysis working file. This export precedes substantive eligibility screening and preserves the dated raw collection separately.
+
+
+```{r}
+#| label: export-original-posts-for-analysis
+write_csv(
+  rapoport_original_posts,
+  "data/raw/nfl_player_news_posts_bluesky.csv"
+)
+```
+
+
+### Data Gathered
+
+The raw data at the time of gathering (October 22nd, 2026) contains 3843 posts. Structural cleaning retained posts associated with the source account’s author identifier, excluded reposts and replies, removed records with missing or blank text, and removed duplicate post URIs. This resulted in a cleaned set of 3811 posts
